@@ -1,4 +1,4 @@
-// Brainrot Tax — Popup Dashboard Script
+// Brainrot Tax — Tabbed Popup Dashboard & Study Deck Script
 
 const SITES = [
   { key: "youtube.com", label: "YouTube" },
@@ -6,6 +6,34 @@ const SITES = [
   { key: "reddit.com", label: "Reddit" },
   { key: "x.com", label: "X (Twitter)" }
 ];
+
+const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-3.5-flash-lite"];
+const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+
+const STUDY_DECK_PROMPT = `You are a brutally sarcastic senior staff engineer writing a quiz to gatekeep a procrastinating student's doomscrolling.
+Based ONLY on the provided study material, generate EXACTLY 15 conceptual multiple-choice questions that test deep understanding (not trivial word matching).
+
+Return ONLY a valid JSON array of exactly 15 objects matching this exact schema:
+[
+  {
+    "question": "Clear, concise conceptual question",
+    "options": ["Option A", "Option B", "Option C", "Option D"],
+    "correctIndex": 0,
+    "roastExplanation": "Short, sarcastic senior-engineer explanation of why the right answer is right (and roasting anyone who missed it)."
+  }
+]
+
+Rules:
+- Exactly 15 items in the JSON array.
+- "options" MUST contain exactly 4 non-empty strings.
+- "correctIndex" MUST be an integer 0, 1, 2, or 3.
+- "roastExplanation" MUST be a witty, sarcastic senior-engineer explanation (1-2 sentences).
+- Output raw JSON only, no markdown fences or extra commentary.`;
+
+let cachedState = null;
+let selectedFile = null;
+let countdownTimer = null;
+let lastReceiptCanvas = null;
 
 function getTodayKey() {
   const now = new Date();
@@ -30,35 +58,108 @@ function formatRemaining(ms) {
   return `${m}:${String(s).padStart(2, "0")} left`;
 }
 
+function formatUpdatedAt(timestamp) {
+  if (!timestamp || !Number.isFinite(Number(timestamp))) {
+    return "";
+  }
+  try {
+    const date = new Date(Number(timestamp));
+    return `Updated ${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
+  } catch {
+    return "";
+  }
+}
+
 async function loadState() {
   const stored = await chrome.storage.local.get([
     "enabledSites",
     "unlockUntil",
     "stats",
-    "geminiApiKey"
+    "inspectAttempts",
+    "geminiApiKey",
+    "studyDeck",
+    "studyDeckMeta"
   ]);
 
   const enabledSites = {};
   const unlockUntil = {};
+  const defaultDailyUnlocks = {};
   for (const s of SITES) {
     enabledSites[s.key] = stored.enabledSites?.[s.key] ?? true;
     unlockUntil[s.key] = Number(stored.unlockUntil?.[s.key] || 0);
+    defaultDailyUnlocks[s.key] = 0;
   }
 
   const today = getTodayKey();
-  const stats = stored.stats && stored.stats.date === today
-    ? stored.stats
-    : { date: today, brainrotSeconds: 0, questionsSolved: 0 };
+  const isToday = stored.stats && stored.stats.date === today;
+  const dailyUnlocks = { ...defaultDailyUnlocks };
+  if (isToday && stored.stats.dailyUnlocks && typeof stored.stats.dailyUnlocks === "object") {
+    for (const s of SITES) {
+      dailyUnlocks[s.key] = Math.max(0, Number(stored.stats.dailyUnlocks[s.key] || 0));
+    }
+  }
+
+  const inspectAttempts = isToday
+    ? Math.max(0, Number(stored.stats.inspectAttempts ?? stored.inspectAttempts ?? 0))
+    : 0;
+
+  const stats = isToday
+    ? {
+        date: today,
+        brainrotSeconds: Number(stored.stats.brainrotSeconds || 0),
+        questionsSolved: Number(stored.stats.questionsSolved || 0),
+        inspectAttempts,
+        dailyUnlocks
+      }
+    : {
+        date: today,
+        brainrotSeconds: 0,
+        questionsSolved: 0,
+        inspectAttempts: 0,
+        dailyUnlocks: defaultDailyUnlocks
+      };
 
   const geminiApiKey = typeof stored.geminiApiKey === "string" ? stored.geminiApiKey : "";
+  const studyDeck = Array.isArray(stored.studyDeck) ? stored.studyDeck : [];
+  const studyDeckMeta =
+    stored.studyDeckMeta && typeof stored.studyDeckMeta === "object"
+      ? {
+          sourceName: String(stored.studyDeckMeta.sourceName || ""),
+          updatedAt: Number(stored.studyDeckMeta.updatedAt || 0)
+        }
+      : { sourceName: "", updatedAt: 0 };
 
-  return { enabledSites, unlockUntil, stats, geminiApiKey };
+  cachedState = {
+    enabledSites,
+    unlockUntil,
+    stats,
+    geminiApiKey,
+    studyDeck,
+    studyDeckMeta
+  };
+  return cachedState;
 }
+
+function getTotalDailyUnlocks(dailyUnlocks) {
+  if (!dailyUnlocks || typeof dailyUnlocks !== "object") return 0;
+  return SITES.reduce((sum, s) => sum + Math.max(0, Number(dailyUnlocks[s.key] || 0)), 0);
+}
+
+/* ==================== RENDERING ==================== */
 
 function renderStats(stats) {
   document.getElementById("stat-minutes").textContent = formatMinutes(stats.brainrotSeconds);
   document.getElementById("stat-solved").textContent = String(stats.questionsSolved || 0);
   document.getElementById("today-date").textContent = stats.date;
+
+  const totalUnlocks = getTotalDailyUnlocks(stats.dailyUnlocks);
+  const unlocksEl = document.getElementById("stat-unlocks");
+  unlocksEl.textContent = `${totalUnlocks} unlock${totalUnlocks === 1 ? "" : "s"}`;
+
+  const inspects = Math.max(0, Number(stats.inspectAttempts || 0));
+  const inspectsEl = document.getElementById("stat-inspects");
+  inspectsEl.textContent = `${inspects} inspect${inspects === 1 ? "" : "s"}`;
+  inspectsEl.classList.toggle("flagged", inspects > 0);
 }
 
 function renderSites(enabledSites, unlockUntil) {
@@ -83,6 +184,7 @@ function renderSites(enabledSites, unlockUntil) {
 
     const statusEl = document.createElement("span");
     statusEl.className = "site-status" + (isEnabled && isUnlocked ? " unlocked" : "");
+    statusEl.dataset.siteStatus = site.key;
     if (!isEnabled) {
       statusEl.textContent = "Disabled";
     } else if (isUnlocked) {
@@ -121,6 +223,27 @@ function renderSites(enabledSites, unlockUntil) {
   }
 }
 
+function updateSiteCountdowns() {
+  if (!cachedState) return;
+  const now = Date.now();
+  for (const site of SITES) {
+    const statusEl = document.querySelector(`[data-site-status="${site.key}"]`);
+    if (!statusEl) continue;
+    const isEnabled = Boolean(cachedState.enabledSites[site.key]);
+    const remainingMs = (cachedState.unlockUntil[site.key] || 0) - now;
+    if (!isEnabled) {
+      statusEl.textContent = "Disabled";
+      statusEl.classList.remove("unlocked");
+    } else if (remainingMs > 0) {
+      statusEl.textContent = `Unlocked — ${formatRemaining(remainingMs)}`;
+      statusEl.classList.add("unlocked");
+    } else {
+      statusEl.textContent = "Protected";
+      statusEl.classList.remove("unlocked");
+    }
+  }
+}
+
 function renderApiKeyStatus(apiKey) {
   const statusEl = document.getElementById("key-status");
   if (apiKey.trim()) {
@@ -132,11 +255,745 @@ function renderApiKeyStatus(apiKey) {
   }
 }
 
+function renderStudyDeck(studyDeck, studyDeckMeta) {
+  const count = Array.isArray(studyDeck) ? studyDeck.length : 0;
+  const tabPill = document.getElementById("tab-deck-count");
+  const badge = document.getElementById("deck-badge");
+  const sourceEl = document.getElementById("deck-source");
+  const updatedEl = document.getElementById("deck-updated");
+  const clearBtn = document.getElementById("clear-deck-btn");
+
+  tabPill.textContent = String(count);
+
+  if (count > 0) {
+    badge.textContent = `${count} Question${count === 1 ? "" : "s"}`;
+    badge.classList.add("active");
+    sourceEl.textContent = studyDeckMeta?.sourceName
+      ? `Source: ${studyDeckMeta.sourceName}`
+      : "Custom study deck active";
+    updatedEl.textContent =
+      formatUpdatedAt(studyDeckMeta?.updatedAt) || "Prioritized in quiz overlay";
+    clearBtn.disabled = false;
+  } else {
+    badge.textContent = "0 Custom";
+    badge.classList.remove("active");
+    sourceEl.textContent = "Using 15 built-in CS fallback questions";
+    updatedEl.textContent = "Upload a PDF or paste notes below";
+    clearBtn.disabled = true;
+  }
+}
+
+/* ==================== TAB SWITCHING ==================== */
+
+function switchTab(tabName) {
+  const isDashboard = tabName === "dashboard";
+  const dashBtn = document.getElementById("tab-btn-dashboard");
+  const deckBtn = document.getElementById("tab-btn-deck");
+  const dashPanel = document.getElementById("tab-dashboard");
+  const deckPanel = document.getElementById("tab-deck");
+
+  dashBtn.classList.toggle("active", isDashboard);
+  dashBtn.setAttribute("aria-selected", String(isDashboard));
+  deckBtn.classList.toggle("active", !isDashboard);
+  deckBtn.setAttribute("aria-selected", String(!isDashboard));
+
+  dashPanel.hidden = !isDashboard;
+  deckPanel.hidden = isDashboard;
+}
+
+/* ==================== FILE READING & GEMINI DECK GENERATION ==================== */
+
+function readFileAsText(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error(`Failed to read text file "${file.name}".`));
+    reader.readAsText(file);
+  });
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      const commaIdx = dataUrl.indexOf(",");
+      if (commaIdx === -1) {
+        reject(new Error(`Failed to encode "${file.name}" as base64.`));
+        return;
+      }
+      resolve(dataUrl.slice(commaIdx + 1));
+    };
+    reader.onerror = () => reject(new Error(`Failed to read PDF "${file.name}".`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function isPdfFile(file) {
+  if (!file) return false;
+  return file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+}
+
+function isTextFile(file) {
+  if (!file) return false;
+  const lower = file.name.toLowerCase();
+  return (
+    file.type === "text/plain" ||
+    file.type === "text/markdown" ||
+    lower.endsWith(".txt") ||
+    lower.endsWith(".md")
+  );
+}
+
+function validateQuestions(raw) {
+  let list = raw;
+  if (raw && !Array.isArray(raw) && Array.isArray(raw.questions)) {
+    list = raw.questions;
+  }
+  if (!Array.isArray(list)) {
+    throw new Error("Gemini did not return a JSON array of questions.");
+  }
+
+  const valid = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+
+    const question = typeof item.question === "string" ? item.question.trim() : "";
+    const options = Array.isArray(item.options)
+      ? item.options.map((opt) => (typeof opt === "string" ? opt.trim() : ""))
+      : [];
+    const correctIndex = item.correctIndex;
+    const roastExplanation =
+      typeof item.roastExplanation === "string" ? item.roastExplanation.trim() : "";
+
+    const hasValidOptions = options.length === 4 && options.every((opt) => opt.length > 0);
+    const hasValidIndex = Number.isInteger(correctIndex) && correctIndex >= 0 && correctIndex <= 3;
+
+    if (question && hasValidOptions && hasValidIndex && roastExplanation) {
+      valid.push({
+        question,
+        options,
+        correctIndex,
+        roastExplanation
+      });
+    }
+  }
+
+  if (valid.length === 0) {
+    throw new Error("Gemini returned 0 valid questions matching the required schema.");
+  }
+
+  return valid.slice(0, 15);
+}
+
+function extractGeminiJsonText(responseJson) {
+  const parts = responseJson?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts) || parts.length === 0) {
+    throw new Error("Gemini returned an empty response.");
+  }
+  const combined = parts
+    .map((p) => (typeof p.text === "string" ? p.text : ""))
+    .join("\n")
+    .trim();
+  if (!combined) {
+    throw new Error("Gemini response contained no text payload.");
+  }
+  return combined
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+}
+
+function shouldFallbackModel(status, errorMessage) {
+  if (status === 404 || status === 400) {
+    return true;
+  }
+  const lower = String(errorMessage || "").toLowerCase();
+  return (
+    lower.includes("not found") ||
+    lower.includes("not supported") ||
+    lower.includes("model") && lower.includes("unavailable")
+  );
+}
+
+async function callGeminiForDeck(apiKey, parts) {
+  let lastError = null;
+
+  for (let i = 0; i < GEMINI_MODELS.length; i++) {
+    const model = GEMINI_MODELS[i];
+    const url = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          temperature: 0.7
+        }
+      })
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      const jsonText = extractGeminiJsonText(data);
+      let parsed;
+      try {
+        parsed = JSON.parse(jsonText);
+      } catch {
+        throw new Error("Failed to parse JSON from Gemini response.");
+      }
+      return { questions: validateQuestions(parsed), model };
+    }
+
+    let apiErrMsg = `HTTP ${response.status}`;
+    try {
+      const errBody = await response.json();
+      if (errBody?.error?.message) {
+        apiErrMsg = errBody.error.message;
+      }
+    } catch {
+      // Ignore JSON parse failure on error body
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("Invalid Gemini API key. Check your key in the Dashboard tab.");
+    }
+    if (response.status === 429) {
+      throw new Error("Gemini API rate limit exceeded. Wait a moment and try again.");
+    }
+
+    lastError = new Error(`Gemini (${model}): ${apiErrMsg}`);
+    const hasNextModel = i < GEMINI_MODELS.length - 1;
+    if (hasNextModel && shouldFallbackModel(response.status, apiErrMsg)) {
+      continue;
+    }
+    throw lastError;
+  }
+
+  throw lastError || new Error("Failed to generate questions with Gemini.");
+}
+
+function setDeckFeedback(message, type) {
+  const el = document.getElementById("deck-feedback");
+  if (!message) {
+    el.hidden = true;
+    el.textContent = "";
+    el.className = "deck-feedback";
+    return;
+  }
+  el.hidden = false;
+  el.textContent = message;
+  el.className = `deck-feedback ${type || ""}`.trim();
+}
+
+function setGeneratingState(isLoading) {
+  const btn = document.getElementById("generate-deck-btn");
+  const spinner = document.getElementById("generate-spinner");
+  const btnText = document.getElementById("generate-btn-text");
+  btn.disabled = isLoading;
+  spinner.hidden = !isLoading;
+  btnText.textContent = isLoading
+    ? "Generating 15 Questions..."
+    : "Generate 15 Questions with Gemini";
+}
+
+function updateSelectedFileUI() {
+  const fileRow = document.getElementById("selected-file-row");
+  const fileNameEl = document.getElementById("selected-file-name");
+  const dropText = document.getElementById("file-drop-text");
+
+  if (selectedFile) {
+    fileRow.hidden = false;
+    fileNameEl.textContent = selectedFile.name;
+    dropText.textContent = "Click to replace file";
+  } else {
+    fileRow.hidden = true;
+    fileNameEl.textContent = "";
+    dropText.textContent = "Choose a PDF, TXT, or MD file";
+  }
+}
+
+async function handleGenerateDeck() {
+  setDeckFeedback("", "");
+
+  const state = await loadState();
+  const apiKey = state.geminiApiKey.trim();
+  if (!apiKey) {
+    setDeckFeedback(
+      "Missing Gemini API key! Go to the Dashboard tab (Tab 1) to save your API key first.",
+      "error"
+    );
+    return;
+  }
+
+  const notesInput = document.getElementById("deck-notes-input");
+  const pastedNotes = notesInput.value.trim();
+
+  if (!selectedFile && !pastedNotes) {
+    setDeckFeedback(
+      "Upload a .pdf, .txt, or .md file or paste some study notes first.",
+      "error"
+    );
+    return;
+  }
+
+  setGeneratingState(true);
+  setDeckFeedback("Sending study material to Gemini...", "loading");
+
+  try {
+    const parts = [{ text: STUDY_DECK_PROMPT }];
+    let sourceLabel = "";
+
+    if (selectedFile) {
+      if (isPdfFile(selectedFile)) {
+        const base64 = await readFileAsBase64(selectedFile);
+        parts.push({
+          inlineData: {
+            mimeType: "application/pdf",
+            data: base64
+          }
+        });
+        sourceLabel = selectedFile.name;
+      } else if (isTextFile(selectedFile)) {
+        const fileText = (await readFileAsText(selectedFile)).trim();
+        if (!fileText && !pastedNotes) {
+          throw new Error(`The file "${selectedFile.name}" is empty.`);
+        }
+        if (fileText) {
+          parts.push({ text: `Study File (${selectedFile.name}):\n${fileText}` });
+        }
+        sourceLabel = selectedFile.name;
+      } else {
+        throw new Error("Unsupported file type. Please upload a .pdf, .txt, or .md file.");
+      }
+    }
+
+    if (pastedNotes) {
+      parts.push({ text: `Pasted Study Notes:\n${pastedNotes}` });
+      sourceLabel = sourceLabel ? `${sourceLabel} + Notes` : "Pasted Notes";
+    }
+
+    const { questions, model } = await callGeminiForDeck(apiKey, parts);
+    const meta = {
+      sourceName: sourceLabel || "Custom Notes",
+      updatedAt: Date.now()
+    };
+
+    await chrome.storage.local.set({
+      studyDeck: questions,
+      studyDeckMeta: meta
+    });
+
+    renderStudyDeck(questions, meta);
+    setDeckFeedback(
+      `Saved ${questions.length} custom questions from "${meta.sourceName}" (${model}).`,
+      "success"
+    );
+  } catch (err) {
+    setDeckFeedback(err?.message || "Failed to generate study deck.", "error");
+  } finally {
+    setGeneratingState(false);
+  }
+}
+
+/* ==================== RECEIPT OF SHAME (OFFSCREEN CANVAS) ==================== */
+
+function getShameVerdict(brainrotMinutes, questionsSolved, totalUnlocks, inspectAttempts) {
+  if (inspectAttempts > 0) {
+    return `DevTools tampering caught ${inspectAttempts}x. Trying to delete your own guardrails in Elements panel is peak junior-dev energy. Take the L and study.`;
+  }
+  if (brainrotMinutes >= 60) {
+    return `${brainrotMinutes.toFixed(1)} min sacrificed to the feed. Your attention span just filed for Chapter 11 while prod is still on fire.`;
+  }
+  if (brainrotMinutes >= 20) {
+    return `${brainrotMinutes.toFixed(1)} min of doomscrolling and ${totalUnlocks} unlock(s) today. At least you paid ${questionsSolved} tax question(s). Now close the tab.`;
+  }
+  if (questionsSolved > 0) {
+    return `Kept brainrot to ${brainrotMinutes.toFixed(1)} min and solved ${questionsSolved} question(s). Grudging senior-engineer nod—almost employable.`;
+  }
+  return `0.0 min of brainrot logged today. Suspiciously disciplined—either you're locked in shipping code or you forgot to open Chrome.`;
+}
+
+function wrapCanvasText(ctx, text, maxWidth) {
+  const words = String(text || "").split(/\s+/);
+  const lines = [];
+  let current = "";
+  for (const word of words) {
+    const test = current ? `${current} ${word}` : word;
+    if (ctx.measureText(test).width > maxWidth && current) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = test;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+function drawSerratedReceiptPaper(ctx, x, y, width, height, toothWidth, toothHeight) {
+  const teethCount = Math.floor(width / toothWidth);
+  const actualToothW = width / teethCount;
+
+  ctx.beginPath();
+  ctx.moveTo(x, y + toothHeight);
+
+  // Serrated top edge
+  for (let i = 0; i < teethCount; i++) {
+    const midX = x + i * actualToothW + actualToothW / 2;
+    const endX = x + (i + 1) * actualToothW;
+    ctx.lineTo(midX, y);
+    ctx.lineTo(endX, y + toothHeight);
+  }
+
+  // Right edge
+  ctx.lineTo(x + width, y + height - toothHeight);
+
+  // Serrated bottom edge (right to left)
+  for (let i = teethCount - 1; i >= 0; i--) {
+    const midX = x + i * actualToothW + actualToothW / 2;
+    const startX = x + i * actualToothW;
+    ctx.lineTo(midX, y + height);
+    ctx.lineTo(startX, y + height - toothHeight);
+  }
+
+  ctx.closePath();
+}
+
+function drawDashedDivider(ctx, leftX, rightX, y) {
+  ctx.save();
+  ctx.strokeStyle = "#71717a";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([5, 4]);
+  ctx.beginPath();
+  ctx.moveTo(leftX, y);
+  ctx.lineTo(rightX, y);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawDotLeaderRow(ctx, leftX, rightX, y, label, value, options = {}) {
+  const font = options.bold
+    ? 'bold 13px "Courier New", Consolas, monospace'
+    : '13px "Courier New", Consolas, monospace';
+  const color = options.color || "#18181b";
+
+  ctx.save();
+  ctx.font = font;
+  ctx.fillStyle = color;
+  ctx.textBaseline = "middle";
+
+  ctx.textAlign = "left";
+  ctx.fillText(label, leftX, y);
+
+  ctx.textAlign = "right";
+  ctx.fillText(value, rightX, y);
+
+  const labelW = ctx.measureText(label).width;
+  const valueW = ctx.measureText(value).width;
+  const dotsStart = leftX + labelW + 8;
+  const dotsEnd = rightX - valueW - 8;
+
+  if (dotsEnd > dotsStart + 8) {
+    ctx.fillStyle = options.color ? "rgba(185, 28, 28, 0.45)" : "#a1a1aa";
+    ctx.textAlign = "left";
+    const dotStep = 6;
+    for (let dx = dotsStart; dx < dotsEnd; dx += dotStep) {
+      ctx.fillText(".", dx, y);
+    }
+  }
+  ctx.restore();
+}
+
+function drawVectorBarcode(ctx, centerX, topY, width, height, seedStr) {
+  // Deterministic hash-based bar widths for realistic thermal barcode
+  let hash = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) {
+    hash ^= seedStr.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+
+  const startX = centerX - width / 2;
+  const endX = centerX + width / 2;
+  let x = startX;
+
+  ctx.save();
+  ctx.fillStyle = "#18181b";
+
+  // Guard bars on left
+  ctx.fillRect(x, topY, 2, height + 5);
+  x += 4;
+  ctx.fillRect(x, topY, 2, height + 5);
+  x += 5;
+
+  let step = 0;
+  while (x < endX - 10) {
+    hash = Math.imul(hash ^ (step + 0x9e3779b9), 2654435761) >>> 0;
+    const barW = 1 + (hash % 4); // 1px to 4px
+    const gapW = 1 + ((hash >>> 4) % 3); // 1px to 3px
+    if (x + barW > endX - 10) break;
+    ctx.fillRect(x, topY, barW, height);
+    x += barW + gapW;
+    step++;
+  }
+
+  // Guard bars on right
+  ctx.fillRect(endX - 8, topY, 2, height + 5);
+  ctx.fillRect(endX - 4, topY, 2, height + 5);
+  ctx.restore();
+}
+
+function renderShameReceiptCanvas(stats) {
+  const logicalW = 420;
+  const logicalH = 640;
+  const scale = 2;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = logicalW * scale;
+  canvas.height = logicalH * scale;
+
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+
+  // Subtle dark outer frame
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(0, 0, logicalW, logicalH);
+
+  // Paper geometry
+  const paperX = 18;
+  const paperY = 16;
+  const paperW = logicalW - paperX * 2;
+  const paperH = logicalH - paperY * 2;
+  const padX = paperX + 24;
+  const rightX = paperX + paperW - 24;
+  const centerX = logicalW / 2;
+
+  // Draw thermal paper with drop shadow
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+  ctx.shadowBlur = 16;
+  ctx.shadowOffsetY = 6;
+  drawSerratedReceiptPaper(ctx, paperX, paperY, paperW, paperH, 12, 8);
+  ctx.fillStyle = "#faf7f0";
+  ctx.fill();
+  ctx.restore();
+
+  // Clip inside paper for subtle thermal grain
+  ctx.save();
+  drawSerratedReceiptPaper(ctx, paperX, paperY, paperW, paperH, 12, 8);
+  ctx.clip();
+  ctx.fillStyle = "rgba(24, 24, 27, 0.018)";
+  for (let gy = paperY + 12; gy < paperY + paperH - 12; gy += 4) {
+    ctx.fillRect(paperX, gy, paperW, 1);
+  }
+  ctx.restore();
+
+  // Compute stats values
+  const brainrotMinutes = (Number(stats.brainrotSeconds) || 0) / 60;
+  const questionsSolved = Math.max(0, Number(stats.questionsSolved || 0));
+  const totalUnlocks = getTotalDailyUnlocks(stats.dailyUnlocks);
+  const inspectAttempts = Math.max(0, Number(stats.inspectAttempts || 0));
+  const now = new Date();
+  const timeStr = now.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
+  });
+  const dateStr = stats.date || getTodayKey();
+
+  // Header
+  ctx.fillStyle = "#18181b";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  ctx.font = 'bold 20px "Courier New", Consolas, monospace';
+  ctx.fillText("*** BRAINROT TAX ***", centerX, 62);
+
+  ctx.font = 'bold 12.5px "Courier New", Consolas, monospace';
+  ctx.fillText("OFFICIAL RECEIPT OF SHAME", centerX, 86);
+
+  ctx.fillStyle = "#52525b";
+  ctx.font = '11px "Courier New", Consolas, monospace';
+  ctx.fillText(`${dateStr}  •  ${timeStr}`, centerX, 108);
+  ctx.fillText("TERM #MV3-042   CLERK: SR. ENG", centerX, 124);
+
+  drawDashedDivider(ctx, padX, rightX, 144);
+
+  // Line items
+  let y = 172;
+  const rowGap = 32;
+
+  drawDotLeaderRow(
+    ctx,
+    padX,
+    rightX,
+    y,
+    "BRAINROT MINUTES",
+    `${brainrotMinutes.toFixed(1)} MIN`
+  );
+  y += rowGap;
+
+  drawDotLeaderRow(ctx, padX, rightX, y, "QUESTIONS SOLVED", String(questionsSolved));
+  y += rowGap;
+
+  drawDotLeaderRow(ctx, padX, rightX, y, "DAILY UNLOCKS", String(totalUnlocks));
+  y += rowGap;
+
+  const inspectLabel = "INSPECT ATTEMPTS";
+  const inspectValue = inspectAttempts > 0 ? `${inspectAttempts} [FLAGGED]` : "0";
+  drawDotLeaderRow(ctx, padX, rightX, y, inspectLabel, inspectValue, {
+    bold: inspectAttempts > 0,
+    color: inspectAttempts > 0 ? "#b91c1c" : "#18181b"
+  });
+
+  drawDashedDivider(ctx, padX, rightX, 298);
+
+  // Verdict Section
+  ctx.fillStyle = "#18181b";
+  ctx.textAlign = "center";
+  ctx.font = 'bold 12.5px "Courier New", Consolas, monospace';
+  ctx.fillText("— VERDICT —", centerX, 322);
+
+  const verdict = getShameVerdict(
+    brainrotMinutes,
+    questionsSolved,
+    totalUnlocks,
+    inspectAttempts
+  );
+  ctx.font = '12px "Courier New", Consolas, monospace';
+  ctx.fillStyle = inspectAttempts > 0 ? "#991b1b" : "#27272a";
+  ctx.textAlign = "left";
+
+  const wrapped = wrapCanvasText(ctx, verdict, rightX - padX);
+  let verdictY = 348;
+  for (const line of wrapped.slice(0, 6)) {
+    ctx.fillText(line, padX, verdictY);
+    verdictY += 19;
+  }
+
+  drawDashedDivider(ctx, padX, rightX, 474);
+
+  // Vector Barcode
+  const barcodeSeed = `${dateStr}|${Math.round(brainrotMinutes * 10)}|${questionsSolved}|${totalUnlocks}|${inspectAttempts}`;
+  drawVectorBarcode(ctx, centerX, 492, 240, 56, barcodeSeed);
+
+  const serialCode = `BT-${dateStr.replace(/-/g, "")}-${String(questionsSolved).padStart(2, "0")}${String(inspectAttempts).padStart(2, "0")}`;
+  ctx.fillStyle = "#52525b";
+  ctx.textAlign = "center";
+  ctx.font = '10.5px "Courier New", Consolas, monospace';
+  ctx.fillText(serialCode, centerX, 564);
+
+  // Footer
+  ctx.fillStyle = "#18181b";
+  ctx.font = 'bold 12px "Courier New", Consolas, monospace';
+  ctx.fillText("NO REFUNDS • CLOSE THE TAB", centerX, 592);
+
+  return canvas;
+}
+
+function setReceiptFeedback(message, type) {
+  const el = document.getElementById("receipt-feedback");
+  if (!message) {
+    el.hidden = true;
+    el.textContent = "";
+    el.className = "deck-feedback";
+    return;
+  }
+  el.hidden = false;
+  el.textContent = message;
+  el.className = `deck-feedback ${type || ""}`.trim();
+}
+
+async function openShameReceipt() {
+  const state = await loadState();
+  lastReceiptCanvas = renderShameReceiptCanvas(state.stats);
+  const previewImg = document.getElementById("receipt-preview-img");
+  previewImg.src = lastReceiptCanvas.toDataURL("image/png");
+  setReceiptFeedback("", "");
+  document.getElementById("receipt-modal").hidden = false;
+}
+
+function closeShameReceipt() {
+  document.getElementById("receipt-modal").hidden = true;
+  setReceiptFeedback("", "");
+}
+
+function handleCopyReceipt() {
+  if (!lastReceiptCanvas) return;
+  setReceiptFeedback("Copying image to clipboard...", "loading");
+
+  if (!navigator.clipboard || typeof ClipboardItem === "undefined") {
+    setReceiptFeedback(
+      "Clipboard image copy is unavailable in this browser. Use Download PNG instead.",
+      "error"
+    );
+    return;
+  }
+
+  lastReceiptCanvas.toBlob(async (blob) => {
+    if (!blob) {
+      setReceiptFeedback("Failed to render receipt PNG blob.", "error");
+      return;
+    }
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      setReceiptFeedback("Copied to clipboard!", "success");
+    } catch (err) {
+      setReceiptFeedback(
+        `Clipboard permission denied (${err?.message || "blocked"}). Use Download PNG instead.`,
+        "error"
+      );
+    }
+  }, "image/png");
+}
+
+function handleDownloadReceipt() {
+  if (!lastReceiptCanvas) return;
+  const dateKey = cachedState?.stats?.date || getTodayKey();
+  const link = document.createElement("a");
+  link.download = `brainrot-shame-receipt-${dateKey}.png`;
+  link.href = lastReceiptCanvas.toDataURL("image/png");
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setReceiptFeedback(`Downloaded brainrot-shame-receipt-${dateKey}.png`, "success");
+}
+
+/* ==================== INITIALIZATION ==================== */
+
 async function init() {
   const state = await loadState();
   renderStats(state.stats);
   renderSites(state.enabledSites, state.unlockUntil);
+  renderStudyDeck(state.studyDeck, state.studyDeckMeta);
 
+  // Tab navigation
+  document.getElementById("tab-btn-dashboard").addEventListener("click", () => {
+    switchTab("dashboard");
+  });
+  document.getElementById("tab-btn-deck").addEventListener("click", () => {
+    switchTab("deck");
+  });
+
+  // Receipt of Shame controls (Tab 1)
+  document.getElementById("print-receipt-btn").addEventListener("click", openShameReceipt);
+  document.getElementById("receipt-close-btn").addEventListener("click", closeShameReceipt);
+  document.getElementById("receipt-copy-btn").addEventListener("click", handleCopyReceipt);
+  document.getElementById("receipt-download-btn").addEventListener("click", handleDownloadReceipt);
+  document.getElementById("receipt-modal").addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) {
+      closeShameReceipt();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !document.getElementById("receipt-modal").hidden) {
+      closeShameReceipt();
+    }
+  });
+
+  // API key controls (Tab 1)
   const keyInput = document.getElementById("api-key-input");
   const toggleBtn = document.getElementById("toggle-key-vis");
   const saveBtn = document.getElementById("save-key-btn");
@@ -151,25 +1008,74 @@ async function init() {
     toggleBtn.textContent = isPassword ? "Hide" : "Show";
   });
 
-  saveBtn.addEventListener("click", async () => {
+  const saveApiKey = async () => {
     const trimmed = keyInput.value.trim();
     await chrome.storage.local.set({ geminiApiKey: trimmed });
     renderApiKeyStatus(trimmed);
     feedbackEl.textContent = trimmed
-      ? "Gemini API key saved locally! Mode B is ready."
-      : "API key cleared. Mode B disabled until a key is added.";
+      ? "Gemini API key saved locally! Mode B & Study Deck ready."
+      : "API key cleared. Mode B & Study Deck require a key.";
     feedbackEl.classList.add("success");
     setTimeout(() => {
       feedbackEl.classList.remove("success");
     }, 2500);
+  };
+
+  saveBtn.addEventListener("click", saveApiKey);
+  keyInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      saveApiKey();
+    }
   });
 
-  // Live refresh if stats or unlocks change while popup is open
+  // Study Deck controls (Tab 2)
+  const fileInput = document.getElementById("deck-file-input");
+  const removeFileBtn = document.getElementById("remove-file-btn");
+  const clearDeckBtn = document.getElementById("clear-deck-btn");
+  const generateBtn = document.getElementById("generate-deck-btn");
+
+  fileInput.addEventListener("change", () => {
+    selectedFile = fileInput.files?.[0] || null;
+    updateSelectedFileUI();
+    setDeckFeedback("", "");
+  });
+
+  removeFileBtn.addEventListener("click", () => {
+    selectedFile = null;
+    fileInput.value = "";
+    updateSelectedFileUI();
+  });
+
+  clearDeckBtn.addEventListener("click", async () => {
+    const emptyMeta = { sourceName: "", updatedAt: 0 };
+    await chrome.storage.local.set({
+      studyDeck: [],
+      studyDeckMeta: emptyMeta
+    });
+    renderStudyDeck([], emptyMeta);
+    setDeckFeedback("Custom study deck cleared. Reverted to built-in CS questions.", "success");
+  });
+
+  generateBtn.addEventListener("click", handleGenerateDeck);
+
+  // Live refresh via chrome.storage.onChanged
   chrome.storage.onChanged.addListener(async (_changes, area) => {
     if (area !== "local") return;
     const updated = await loadState();
     renderStats(updated.stats);
     renderSites(updated.enabledSites, updated.unlockUntil);
+    renderApiKeyStatus(updated.geminiApiKey);
+    renderStudyDeck(updated.studyDeck, updated.studyDeckMeta);
+    if (document.activeElement !== keyInput) {
+      keyInput.value = updated.geminiApiKey;
+    }
+  });
+
+  // Tick active unlock countdowns every second while popup is open
+  countdownTimer = setInterval(updateSiteCountdowns, 1000);
+  window.addEventListener("unload", () => {
+    if (countdownTimer) clearInterval(countdownTimer);
   });
 }
 

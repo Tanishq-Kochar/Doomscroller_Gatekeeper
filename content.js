@@ -7,9 +7,207 @@
   const TRACKED_SITES = ["youtube.com", "instagram.com", "reddit.com", "x.com"];
   const GRACE_SECONDS = 60;
   const FLUSH_INTERVAL_SECONDS = 10;
+  const UNLOCK_FALLBACK_MS = 10 * 60 * 1000;
+
+  // Built-in fallback bank of 15 tricky CS MCQs:
+  // 5 Data Structures, 5 Operating Systems, 5 Python/JS Output Prediction
+  // Unified schema: { question, options: [4], correctIndex, roastExplanation, category?, code? }
+  const BUILTIN_CS_QUESTIONS = [
+    // --- Data Structures (5) ---
+    {
+      category: "Data Structures",
+      question: "What is the tightest worst-case time complexity of building a binary max-heap from an unsorted array of n elements using Floyd's bottom-up heapify?",
+      options: [
+        "O(n)",
+        "O(n log n)",
+        "O(log n)",
+        "O(n^2)"
+      ],
+      correctIndex: 0,
+      roastExplanation: "It's O(n). Most nodes live near the bottom and sift down barely at all—summing the geometric series gives linear time, not the O(n log n) folklore people recite in interviews."
+    },
+    {
+      category: "Data Structures",
+      question: "What is the total time complexity of inserting n already-sorted elements one by one into an initially empty, standard (unbalanced) Binary Search Tree?",
+      options: [
+        "O(n)",
+        "O(n log n)",
+        "O(n^2)",
+        "O(log n)"
+      ],
+      correctIndex: 2,
+      roastExplanation: "O(n^2). Congratulations, you just invented the world's most over-engineered singly linked list: 1 + 2 + ... + n comparisons because every node hangs off the right spine."
+    },
+    {
+      category: "Data Structures",
+      question: "A dynamic array doubles its capacity whenever it runs out of space. What is the amortized time complexity of a single append operation?",
+      options: [
+        "O(log n)",
+        "O(1)",
+        "O(n)",
+        "O(n log n)"
+      ],
+      correctIndex: 1,
+      roastExplanation: "O(1) amortized. Doubling copies 1 + 2 + 4 + ... + n = O(n) elements across n appends, so each push averages constant work—unlike your attention span."
+    },
+    {
+      category: "Data Structures",
+      question: "Which sorting algorithm is NOT stable in its standard in-place implementation?",
+      options: [
+        "Insertion Sort",
+        "Merge Sort",
+        "Bubble Sort",
+        "Heapsort"
+      ],
+      correctIndex: 3,
+      roastExplanation: "Heapsort. Swapping the root with the tail and sifting across arbitrary distances yeets equal elements out of their original relative order."
+    },
+    {
+      category: "Data Structures",
+      question: "In a hash table using open addressing (linear probing), why can't deleting a key simply reset its bucket to 'empty'?",
+      options: [
+        "It breaks the hash function's determinism",
+        "It can prematurely terminate probe chains for other keys that collided there",
+        "It causes the load factor to exceed 1.0",
+        "It forces an immediate O(n^2) rehash"
+      ],
+      correctIndex: 1,
+      roastExplanation: "Lookups stop at the first empty slot. Clearing a bucket without a tombstone marker strands every key placed further down the probe chain in limbo—classic bug."
+    },
+
+    // --- Operating Systems (5) ---
+    {
+      category: "Operating Systems",
+      question: "A single process executes three consecutive fork() calls with no errors. How many total processes exist afterward?",
+      code: "fork();\nfork();\nfork();",
+      options: [
+        "3 processes total",
+        "4 processes total",
+        "6 processes total",
+        "8 processes total"
+      ],
+      correctIndex: 3,
+      roastExplanation: "8 processes (2^3). Every existing process forks on each call, doubling the population—and if you forgot that, please never write a daemon near production."
+    },
+    {
+      category: "Operating Systems",
+      question: "What directly causes thrashing in a demand-paged virtual memory system?",
+      options: [
+        "Too many CPU cores competing for L1 cache",
+        "Active processes' combined working sets exceed physical RAM, causing constant page faults",
+        "A process creating too many zombie child processes",
+        "Disk fragmentation slowing down sequential file reads"
+      ],
+      correctIndex: 1,
+      roastExplanation: "When active working sets outgrow physical RAM, the OS spends all its time swapping pages in and right back out—basically your brain switching between 47 browser tabs."
+    },
+    {
+      category: "Operating Systems",
+      question: "Which of the following is NOT one of the four Coffman conditions necessary for deadlock?",
+      options: [
+        "Mutual Exclusion",
+        "Hold and Wait",
+        "Preemption",
+        "Circular Wait"
+      ],
+      correctIndex: 2,
+      roastExplanation: "Deadlock requires NO Preemption. Allowing the OS to forcibly rip a resource away actually breaks deadlock—just like this overlay is ripping away your feed."
+    },
+    {
+      category: "Operating Systems",
+      question: "Within the same process, what do two OS threads share versus keep private?",
+      options: [
+        "Share heap & address space; each has its own stack and registers",
+        "Share stack & registers; each has its own heap",
+        "Share everything including stack and program counter",
+        "Share nothing; all memory is copy-on-write"
+      ],
+      correctIndex: 0,
+      roastExplanation: "Threads share the process address space (heap, globals, code, FDs) while keeping their own stack and registers—which is why shared mutable state keeps senior engineers employed."
+    },
+    {
+      category: "Operating Systems",
+      question: "A TLB miss occurs for a valid virtual page that is already resident in physical RAM. What happens next?",
+      options: [
+        "A hard page fault triggers a disk read",
+        "The process is terminated with SIGSEGV",
+        "The page table in RAM is walked, the TLB is updated, and access retries",
+        "The CPU flushes all caches and performs a context switch"
+      ],
+      correctIndex: 2,
+      roastExplanation: "A TLB miss is just a translation-cache miss, not a disk fault. Walk the page table in RAM, refill the TLB, and retry—zero disk I/O required."
+    },
+
+    // --- Python / JS Output Prediction (5) ---
+    {
+      category: "Python Output",
+      question: "What does this Python snippet print?",
+      code: "def add(x, lst=[]):\n    lst.append(x)\n    return lst\n\nprint(add(1), add(2))",
+      options: [
+        "[1] [2]",
+        "[1] [1, 2]",
+        "[1, 2] [1, 2]",
+        "TypeError"
+      ],
+      correctIndex: 2,
+      roastExplanation: "Prints [1, 2] [1, 2]. Mutable default arguments are evaluated once at def-time, so both calls return the exact same list object before print() even formats them."
+    },
+    {
+      category: "Python Output",
+      question: "What does this Python snippet print?",
+      code: "funcs = [lambda: i for i in range(3)]\nprint([f() for f in funcs])",
+      options: [
+        "[0, 1, 2]",
+        "[2, 2, 2]",
+        "[3, 3, 3]",
+        "NameError"
+      ],
+      correctIndex: 1,
+      roastExplanation: "[2, 2, 2]. Python closures are late-binding: every lambda captures the loop variable i by reference, and after range(3) finishes, i is stuck at 2."
+    },
+    {
+      category: "JavaScript Output",
+      question: "In what order are the letters logged to the console?",
+      code: "console.log('A');\nsetTimeout(() => console.log('B'), 0);\nPromise.resolve().then(() => console.log('C'));\nconsole.log('D');",
+      options: [
+        "A, B, C, D",
+        "A, D, B, C",
+        "A, D, C, B",
+        "A, C, D, B"
+      ],
+      correctIndex: 2,
+      roastExplanation: "A, D, C, B. Sync code runs first (A, D), microtasks drain completely before any paint or timer (Promise -> C), and macrotasks go last (setTimeout -> B)."
+    },
+    {
+      category: "JavaScript Output",
+      question: "What does this JavaScript snippet log?",
+      code: "console.log([] == ![], typeof null);",
+      options: [
+        "false 'null'",
+        "true 'null'",
+        "false 'object'",
+        "true 'object'"
+      ],
+      correctIndex: 3,
+      roastExplanation: "true 'object'. ![] is false (0) and [] coerces to '' (0), while typeof null === 'object' is a 1995 type-tag bug we are legally required to live with forever."
+    },
+    {
+      category: "JavaScript Output",
+      question: "What does this JavaScript loop log?",
+      code: "for (var i = 0; i < 3; i++) {\n  setTimeout(() => console.log(i), 0);\n}",
+      options: [
+        "0, 1, 2",
+        "1, 2, 3",
+        "2, 2, 2",
+        "3, 3, 3"
+      ],
+      correctIndex: 3,
+      roastExplanation: "3, 3, 3. var is function-scoped, so all three callbacks share the same i, which hits 3 when the loop exits. Use let and save everyone a code review comment."
+    }
+  ];
 
   function detectTrackedSite(hostname) {
-    const clean = hostname.toLowerCase().replace(/^www\./, "");
+    const clean = String(hostname || "").toLowerCase().replace(/^www\./, "");
     for (const site of TRACKED_SITES) {
       if (clean === site || clean.endsWith("." + site)) {
         return site;
@@ -29,20 +227,85 @@
   let graceElapsedSeconds = 0;
   let pendingActiveSeconds = 0;
 
+  // Custom Study Deck state (prioritized over BUILTIN_CS_QUESTIONS when non-empty)
+  let customStudyDeck = [];
+  let customStudyDeckMeta = { sourceName: "", updatedAt: 0 };
+
+  // Progressive Tax Inflation & Anti-Tamper state
+  let unlockNumber = 1;
+  let baseRequiredQuestions = 1;
+  let passDurationMinutes = 10;
+  let tamperPenaltyQuestions = 0;
+  let currentStreak = 0;
+  let inspectAttemptsCount = 0;
+  let tamperBannerText = "";
+
   // Overlay state
   let isOverlayOpen = false;
-  let overlayHost = null;
-  let shadowRoot = null;
+  let isUnlockingInThisTab = false;
+  let isInternalUpdate = false;
+  let lastTamperAt = 0;
+  let overlayMountedAt = 0;
+  let autoUnlockTimer = null;
+  let overlayEl = null;
   let activeMode = "quiz"; // "quiz" | "excuse"
   let excuseRejectedThisCycle = false;
   let roastBannerText = "";
-  let usedQuestionIds = new Set();
+  let usedQuestionKeys = new Set();
   let currentQuestion = null;
+  let currentQuestionIsCustom = false;
   let quizLocked = false;
   let mediaPauseInterval = null;
+  let tamperGuardInterval = null;
   let domObserver = null;
+  let attrObserver = null;
   let prevHtmlOverflow = "";
   let prevBodyOverflow = "";
+
+  function getTotalRequiredQuestions() {
+    return baseRequiredQuestions + tamperPenaltyQuestions;
+  }
+
+  function applySiteState(res) {
+    if (!res || !res.ok) return;
+    siteEnabled = Boolean(res.enabled);
+    unlockUntil = Number(res.unlockUntil || 0);
+    hasApiKey = Boolean(res.hasApiKey);
+    if (typeof res.unlockNumber === "number" && res.unlockNumber >= 1) {
+      unlockNumber = res.unlockNumber;
+    }
+    if (typeof res.requiredQuestions === "number" && res.requiredQuestions >= 1) {
+      baseRequiredQuestions = res.requiredQuestions;
+    }
+    if (typeof res.durationMinutes === "number" && res.durationMinutes >= 1) {
+      passDurationMinutes = res.durationMinutes;
+    }
+    if (typeof res.inspectAttempts === "number" && res.inspectAttempts >= 0) {
+      inspectAttemptsCount = res.inspectAttempts;
+    }
+  }
+
+  function isValidQuestion(q) {
+    return (
+      q &&
+      typeof q === "object" &&
+      typeof q.question === "string" &&
+      q.question.trim().length > 0 &&
+      Array.isArray(q.options) &&
+      q.options.length === 4 &&
+      q.options.every((opt) => typeof opt === "string" && opt.trim().length > 0) &&
+      Number.isInteger(q.correctIndex) &&
+      q.correctIndex >= 0 &&
+      q.correctIndex <= 3 &&
+      typeof q.roastExplanation === "string" &&
+      q.roastExplanation.trim().length > 0
+    );
+  }
+
+  function sanitizeStudyDeck(rawDeck) {
+    if (!Array.isArray(rawDeck)) return [];
+    return rawDeck.filter(isValidQuestion);
+  }
 
   function safeSendMessage(payload) {
     return new Promise((resolve) => {
@@ -83,7 +346,7 @@
           el.pause();
         }
       } catch (_) {
-        // ignore cross-origin or detached media errors
+        // Ignore cross-origin or detached media errors
       }
     });
   }
@@ -98,24 +361,27 @@
     }
   }
 
-  function handleWindowKeydown(e) {
+  function handleWindowKeyCapture(e) {
     if (!isOverlayOpen) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopImmediatePropagation();
       return;
     }
-    // Allow typing inside our Shadow DOM (textarea / buttons)
-    if (e.target === overlayHost) return;
-    // Block host-page shortcuts (Space, k, j, l, arrows, etc.)
+    // Allow keystrokes directed inside our overlay (textarea, buttons)
+    if (overlayEl && overlayEl.contains(e.target)) {
+      return;
+    }
+    // Block host-page shortcuts outside the overlay
     e.preventDefault();
     e.stopImmediatePropagation();
   }
 
   function handleScrollBlock(e) {
     if (!isOverlayOpen) return;
-    // Allow scrolling inside our modal card
-    if (e.target === overlayHost) return;
+    if (overlayEl && overlayEl.contains(e.target)) {
+      return;
+    }
     e.preventDefault();
   }
 
@@ -129,7 +395,9 @@
 
     pauseAllMedia();
     document.addEventListener("play", handleMediaPlayCapture, true);
-    window.addEventListener("keydown", handleWindowKeydown, true);
+    window.addEventListener("keydown", handleWindowKeyCapture, true);
+    window.addEventListener("keyup", handleWindowKeyCapture, true);
+    window.addEventListener("keypress", handleWindowKeyCapture, true);
     window.addEventListener("wheel", handleScrollBlock, { passive: false, capture: true });
     window.addEventListener("touchmove", handleScrollBlock, { passive: false, capture: true });
 
@@ -144,7 +412,9 @@
     }
 
     document.removeEventListener("play", handleMediaPlayCapture, true);
-    window.removeEventListener("keydown", handleWindowKeydown, true);
+    window.removeEventListener("keydown", handleWindowKeyCapture, true);
+    window.removeEventListener("keyup", handleWindowKeyCapture, true);
+    window.removeEventListener("keypress", handleWindowKeyCapture, true);
     window.removeEventListener("wheel", handleScrollBlock, true);
     window.removeEventListener("touchmove", handleScrollBlock, true);
 
@@ -155,17 +425,35 @@
   }
 
   function pickNextQuestion() {
-    const bank = Array.isArray(window.BRAINROT_QUESTIONS) ? window.BRAINROT_QUESTIONS : [];
-    if (bank.length === 0) return null;
+    const useCustom = customStudyDeck.length > 0;
+    const bank = useCustom ? customStudyDeck : BUILTIN_CS_QUESTIONS;
+    const prefix = useCustom ? "custom" : "builtin";
 
-    let pool = bank.filter((q) => !usedQuestionIds.has(q.id));
-    if (pool.length === 0) {
-      usedQuestionIds.clear();
-      pool = bank;
+    let pool = [];
+    for (let i = 0; i < bank.length; i++) {
+      const key = `${prefix}:${i}:${bank[i].question.slice(0, 40)}`;
+      if (!usedQuestionKeys.has(key)) {
+        pool.push({ q: bank[i], key });
+      }
     }
-    const chosen = pool[Math.floor(Math.random() * pool.length)];
-    usedQuestionIds.add(chosen.id);
-    return chosen;
+
+    if (pool.length === 0) {
+      // Clear keys for current source and reshuffle
+      for (const k of Array.from(usedQuestionKeys)) {
+        if (k.startsWith(prefix + ":")) {
+          usedQuestionKeys.delete(k);
+        }
+      }
+      pool = bank.map((q, i) => ({
+        q,
+        key: `${prefix}:${i}:${q.question.slice(0, 40)}`
+      }));
+    }
+
+    const picked = pool[Math.floor(Math.random() * pool.length)];
+    usedQuestionKeys.add(picked.key);
+    currentQuestionIsCustom = useCustom;
+    return picked.q;
   }
 
   function escapeHtml(str) {
@@ -177,431 +465,60 @@
       .replace(/'/g, "&#39;");
   }
 
-  function getOverlayStyles() {
-    return `
-      :host {
-        all: initial;
-        position: fixed !important;
-        inset: 0 !important;
-        z-index: 2147483647 !important;
-        display: block !important;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif !important;
-      }
+  function triggerShake() {
+    const card = overlayEl?.querySelector("#bt-card");
+    if (!card) return;
+    card.classList.remove("bt-shake");
+    void card.offsetWidth;
+    card.classList.add("bt-shake");
+  }
 
-      * {
-        box-sizing: border-box;
-      }
-
-      .bt-backdrop {
-        position: fixed;
-        inset: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 20px;
-        background:
-          radial-gradient(circle at 20% 20%, rgba(99, 102, 241, 0.28), transparent 45%),
-          radial-gradient(circle at 80% 80%, rgba(236, 72, 153, 0.22), transparent 45%),
-          rgba(7, 10, 20, 0.78);
-        backdrop-filter: blur(22px) saturate(160%);
-        -webkit-backdrop-filter: blur(22px) saturate(160%);
-        animation: btFadeIn 0.28s ease-out;
-      }
-
-      @keyframes btFadeIn {
-        from { opacity: 0; }
-        to { opacity: 1; }
-      }
-
-      @keyframes btPopIn {
-        from { opacity: 0; transform: translateY(14px) scale(0.97); }
-        to { opacity: 1; transform: translateY(0) scale(1); }
-      }
-
-      @keyframes btShake {
-        0%, 100% { transform: translateX(0); }
-        20% { transform: translateX(-7px); }
-        40% { transform: translateX(7px); }
-        60% { transform: translateX(-5px); }
-        80% { transform: translateX(5px); }
-      }
-
-      .bt-card {
-        width: 100%;
-        max-width: 580px;
-        max-height: 90vh;
-        overflow-y: auto;
-        background: rgba(17, 21, 37, 0.86);
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        border-radius: 22px;
-        box-shadow:
-          0 28px 80px rgba(0, 0, 0, 0.6),
-          inset 0 1px 0 rgba(255, 255, 255, 0.12);
-        color: #f8fafc;
-        padding: 26px 28px;
-        animation: btPopIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-      }
-
-      .bt-card.bt-shake {
-        animation: btShake 0.38s ease-in-out;
-      }
-
-      .bt-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        margin-bottom: 18px;
-      }
-
-      .bt-brand {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-      }
-
-      .bt-logo {
-        width: 40px;
-        height: 40px;
-        flex-shrink: 0;
-        border-radius: 11px;
-        box-shadow: 0 6px 20px rgba(99, 102, 241, 0.4);
-      }
-
-      .bt-title {
-        margin: 0;
-        font-size: 20px;
-        font-weight: 700;
-        letter-spacing: -0.02em;
-        color: #ffffff;
-      }
-
-      .bt-subtitle {
-        margin: 2px 0 0;
-        font-size: 12.5px;
-        color: #94a3b8;
-      }
-
-      .bt-site-pill {
-        font-size: 12px;
-        font-weight: 600;
-        color: #c7d2fe;
-        background: rgba(99, 102, 241, 0.18);
-        border: 1px solid rgba(129, 140, 248, 0.32);
-        padding: 5px 11px;
-        border-radius: 999px;
-        white-space: nowrap;
-      }
-
-      .bt-tabs {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 8px;
-        padding: 5px;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        border-radius: 14px;
-        margin-bottom: 18px;
-      }
-
-      .bt-tab {
-        appearance: none;
-        border: none;
-        background: transparent;
-        color: #94a3b8;
-        font-size: 13.5px;
-        font-weight: 600;
-        padding: 10px 12px;
-        border-radius: 10px;
-        cursor: pointer;
-        transition: all 0.18s ease;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-      }
-
-      .bt-tab:hover:not(:disabled) {
-        color: #e2e8f0;
-        background: rgba(255, 255, 255, 0.06);
-      }
-
-      .bt-tab.active {
-        background: linear-gradient(135deg, #6366f1, #8b5cf6);
-        color: #ffffff;
-        box-shadow: 0 4px 14px rgba(99, 102, 241, 0.4);
-      }
-
-      .bt-tab:disabled {
-        opacity: 0.45;
-        cursor: not-allowed;
-      }
-
-      .bt-roast-banner {
-        margin-bottom: 16px;
-        padding: 12px 14px;
-        border-radius: 12px;
-        background: rgba(239, 68, 68, 0.14);
-        border: 1px solid rgba(248, 113, 113, 0.35);
-        color: #fecaca;
-        font-size: 13px;
-        line-height: 1.5;
-      }
-
-      .bt-roast-banner strong {
-        display: block;
-        color: #fca5a5;
-        font-size: 11.5px;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        margin-bottom: 4px;
-      }
-
-      .bt-cat-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        margin-bottom: 10px;
-      }
-
-      .bt-cat-badge {
-        font-size: 11.5px;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        color: #a5b4fc;
-        background: rgba(99, 102, 241, 0.16);
-        border: 1px solid rgba(129, 140, 248, 0.25);
-        padding: 4px 10px;
-        border-radius: 999px;
-      }
-
-      .bt-reward-hint {
-        font-size: 12px;
-        color: #94a3b8;
-      }
-
-      .bt-prompt {
-        font-size: 15.5px;
-        font-weight: 500;
-        line-height: 1.55;
-        color: #f1f5f9;
-        margin: 0 0 14px;
-      }
-
-      .bt-code {
-        margin: 0 0 16px;
-        padding: 13px 15px;
-        border-radius: 12px;
-        background: rgba(2, 6, 23, 0.78);
-        border: 1px solid rgba(148, 163, 184, 0.2);
-        color: #e2e8f0;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        font-size: 13px;
-        line-height: 1.55;
-        overflow-x: auto;
-        white-space: pre;
-      }
-
-      .bt-options {
-        display: flex;
-        flex-direction: column;
-        gap: 9px;
-      }
-
-      .bt-option {
-        appearance: none;
-        width: 100%;
-        text-align: left;
-        display: flex;
-        align-items: flex-start;
-        gap: 11px;
-        padding: 12px 14px;
-        border-radius: 12px;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid rgba(255, 255, 255, 0.11);
-        color: #e2e8f0;
-        font-size: 14px;
-        line-height: 1.45;
-        cursor: pointer;
-        transition: all 0.16s ease;
-      }
-
-      .bt-option:hover:not(:disabled) {
-        background: rgba(99, 102, 241, 0.16);
-        border-color: rgba(129, 140, 248, 0.5);
-        transform: translateY(-1px);
-      }
-
-      .bt-option:disabled {
-        cursor: default;
-      }
-
-      .bt-option.correct {
-        background: rgba(16, 185, 129, 0.18);
-        border-color: rgba(52, 211, 153, 0.65);
-        color: #d1fae5;
-      }
-
-      .bt-option.wrong {
-        background: rgba(239, 68, 68, 0.18);
-        border-color: rgba(248, 113, 113, 0.65);
-        color: #fee2e2;
-      }
-
-      .bt-opt-key {
-        width: 22px;
-        height: 22px;
-        flex-shrink: 0;
-        border-radius: 6px;
-        background: rgba(255, 255, 255, 0.09);
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 12px;
-        font-weight: 700;
-        color: #cbd5e1;
-        margin-top: 1px;
-      }
-
-      .bt-feedback {
-        margin-top: 14px;
-        padding: 13px 15px;
-        border-radius: 12px;
-        font-size: 13.5px;
-        line-height: 1.5;
-      }
-
-      .bt-feedback.success {
-        background: rgba(16, 185, 129, 0.15);
-        border: 1px solid rgba(52, 211, 153, 0.4);
-        color: #a7f3d0;
-      }
-
-      .bt-feedback.error {
-        background: rgba(239, 68, 68, 0.14);
-        border: 1px solid rgba(248, 113, 113, 0.35);
-        color: #fecaca;
-      }
-
-      .bt-feedback.info {
-        background: rgba(99, 102, 241, 0.15);
-        border: 1px solid rgba(129, 140, 248, 0.35);
-        color: #c7d2fe;
-      }
-
-      .bt-btn {
-        appearance: none;
-        border: none;
-        border-radius: 11px;
-        padding: 11px 18px;
-        font-size: 14px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: all 0.18s ease;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-      }
-
-      .bt-btn-primary {
-        background: linear-gradient(135deg, #6366f1, #8b5cf6);
-        color: #ffffff;
-        box-shadow: 0 6px 20px rgba(99, 102, 241, 0.35);
-      }
-
-      .bt-btn-primary:hover:not(:disabled) {
-        filter: brightness(1.08);
-        transform: translateY(-1px);
-      }
-
-      .bt-btn-primary:disabled {
-        opacity: 0.55;
-        cursor: not-allowed;
-        transform: none;
-      }
-
-      .bt-btn-secondary {
-        background: rgba(255, 255, 255, 0.08);
-        border: 1px solid rgba(255, 255, 255, 0.15);
-        color: #e2e8f0;
-      }
-
-      .bt-btn-secondary:hover {
-        background: rgba(255, 255, 255, 0.14);
-      }
-
-      .bt-actions {
-        margin-top: 14px;
-        display: flex;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 10px;
-      }
-
-      .bt-textarea {
-        width: 100%;
-        min-height: 112px;
-        resize: vertical;
-        padding: 13px 14px;
-        border-radius: 12px;
-        background: rgba(2, 6, 23, 0.65);
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        color: #f8fafc;
-        font-family: inherit;
-        font-size: 14px;
-        line-height: 1.5;
-        outline: none;
-        transition: border-color 0.18s ease, box-shadow 0.18s ease;
-      }
-
-      .bt-textarea:focus {
-        border-color: #818cf8;
-        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.25);
-      }
-
-      .bt-textarea::placeholder {
-        color: #64748b;
-      }
-
-      .bt-excuse-meta {
-        margin-top: 8px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        font-size: 12px;
-        color: #94a3b8;
-      }
-
-      .bt-spinner {
-        width: 15px;
-        height: 15px;
-        border: 2px solid rgba(255, 255, 255, 0.35);
-        border-top-color: #ffffff;
-        border-radius: 50%;
-        animation: btSpin 0.7s linear infinite;
-      }
-
-      @keyframes btSpin {
-        to { transform: rotate(360deg); }
-      }
-
-      .bt-footer-note {
-        margin-top: 18px;
-        padding-top: 12px;
-        border-top: 1px solid rgba(255, 255, 255, 0.08);
-        font-size: 11.5px;
-        color: #64748b;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-      }
-    `;
+  function updateStreakUi() {
+    if (!overlayEl) return;
+    const totalRequired = getTotalRequiredQuestions();
+    const pct = Math.min(100, Math.round((currentStreak / Math.max(1, totalRequired)) * 100));
+    const metaTextEl = overlayEl.querySelector("#bt-streak-text");
+    const fillEl = overlayEl.querySelector("#bt-streak-fill");
+    const penaltyEl = overlayEl.querySelector("#bt-penalty-pill");
+    if (metaTextEl) {
+      metaTextEl.textContent = `Unlock #${unlockNumber} • Streak: ${currentStreak} / ${totalRequired} • Pass: ${passDurationMinutes} min`;
+    }
+    if (fillEl) {
+      fillEl.style.width = `${pct}%`;
+    }
+    if (penaltyEl) {
+      penaltyEl.textContent = `+${tamperPenaltyQuestions} tamper penalty`;
+    }
   }
 
   function renderOverlay() {
-    if (!shadowRoot) return;
+    if (!overlayEl) return;
+
+    const totalRequired = getTotalRequiredQuestions();
+    const streakPct = Math.min(100, Math.round((currentStreak / Math.max(1, totalRequired)) * 100));
+
+    const tamperBannerHtml = tamperBannerText
+      ? `<div class="bt-tamper-banner" id="bt-tamper-banner">
+           <strong>Anti-Tamper Alert</strong>
+           <span id="bt-tamper-banner-text">${escapeHtml(tamperBannerText)}</span>
+         </div>`
+      : "";
+
+    const penaltyPillHtml = tamperPenaltyQuestions > 0
+      ? `<span class="bt-penalty-pill" id="bt-penalty-pill">+${tamperPenaltyQuestions} tamper penalty</span>`
+      : "";
+
+    const streakBarHtml = `
+      <div class="bt-streak-bar">
+        <div class="bt-streak-meta">
+          <span id="bt-streak-text">Unlock #${unlockNumber} • Streak: ${currentStreak} / ${totalRequired} • Pass: ${passDurationMinutes} min</span>
+          ${penaltyPillHtml}
+        </div>
+        <div class="bt-streak-track">
+          <div class="bt-streak-fill" id="bt-streak-fill" style="width: ${streakPct}%;"></div>
+        </div>
+      </div>
+    `;
 
     const roastBannerHtml = roastBannerText
       ? `<div class="bt-roast-banner">
@@ -619,6 +536,11 @@
       const q = currentQuestion;
       const letters = ["A", "B", "C", "D"];
       const codeHtml = q.code ? `<pre class="bt-code">${escapeHtml(q.code)}</pre>` : "";
+
+      const sourceBadgeHtml = currentQuestionIsCustom
+        ? `<span class="bt-cat-badge study-deck" title="${escapeHtml(customStudyDeckMeta?.sourceName || "Custom Study Deck")}">Study Deck${customStudyDeckMeta?.sourceName ? ` · ${escapeHtml(customStudyDeckMeta.sourceName.slice(0, 24))}` : ""}</span>`
+        : `<span class="bt-cat-badge">${escapeHtml(q.category || "CS Fundamentals")}</span>`;
+
       const optionsHtml = q.options
         .map(
           (opt, idx) => `
@@ -632,10 +554,10 @@
       bodyHtml = `
         ${roastBannerHtml}
         <div class="bt-cat-row">
-          <span class="bt-cat-badge">${escapeHtml(q.category)}</span>
-          <span class="bt-reward-hint">Solve to unlock for 10 min</span>
+          <div class="bt-badges">${sourceBadgeHtml}</div>
+          <span class="bt-reward-hint">${totalRequired === 1 ? `Solve to unlock for ${passDurationMinutes} min` : `Solve ${totalRequired} in a row for ${passDurationMinutes} min`}</span>
         </div>
-        <p class="bt-prompt">${escapeHtml(q.prompt)}</p>
+        <p class="bt-prompt">${escapeHtml(q.question)}</p>
         ${codeHtml}
         <div class="bt-options">${optionsHtml}</div>
         <div id="bt-quiz-feedback"></div>
@@ -646,27 +568,27 @@
         bodyHtml = `
           <div class="bt-feedback info">
             <strong>Gemini API Key Not Set</strong><br/>
-            Click the <b>Brainrot Tax</b> extension icon in your Chrome toolbar to add a Gemini API key and unlock the sarcastic AI Excuse Judge.
+            Click the <b>Brainrot Tax</b> extension icon in your Chrome toolbar to add your Gemini API key in the popup and unlock the sarcastic AI Excuse Judge.
           </div>
           <div class="bt-actions">
             <button id="bt-switch-quiz" class="bt-btn bt-btn-primary" type="button">
-              Switch to Quick CS Quiz
+              Switch to Mode A: Quiz
             </button>
           </div>
         `;
       } else {
         bodyHtml = `
           <p class="bt-prompt">
-            Convince a sleep-deprived Principal Engineer why you <em>actually</em> need <b>${escapeHtml(CURRENT_SITE)}</b> right now.
+            Write a 2-sentence excuse to convince a sleep-deprived Principal Engineer why you <em>actually</em> need <b>${escapeHtml(CURRENT_SITE)}</b> right now.
           </p>
           <textarea
             id="bt-excuse-input"
             class="bt-textarea"
             maxlength="400"
-            placeholder="Example: Watching MIT 6.824 Lecture 4 on Raft consensus for my distributed systems assignment..."
+            placeholder="Example: Watching MIT 6.824 Lecture 4 on Raft consensus for my distributed systems lab. I'll close the tab right after the leader election diagram."
           ></textarea>
           <div class="bt-excuse-meta">
-            <span>Weak excuses get roasted &amp; force the CS quiz.</span>
+            <span>Weak excuses get roasted &amp; force Mode A.</span>
             <span id="bt-char-count">0 / 400</span>
           </div>
           <div id="bt-excuse-feedback"></div>
@@ -679,57 +601,59 @@
       }
     }
 
-    shadowRoot.innerHTML = `
-      <style>${getOverlayStyles()}</style>
-      <div class="bt-backdrop" role="dialog" aria-modal="true" aria-label="Brainrot Tax Gatekeeper">
-        <div class="bt-card" id="bt-card">
-          <div class="bt-header">
-            <div class="bt-brand">
-              <svg class="bt-logo" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
-                <defs>
-                  <linearGradient id="btBg" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#6366F1"/>
-                    <stop offset="55%" stop-color="#8B5CF6"/>
-                    <stop offset="100%" stop-color="#EC4899"/>
-                  </linearGradient>
-                </defs>
-                <rect x="0" y="0" width="128" height="128" rx="28" fill="url(#btBg)"/>
-                <path d="M64 24L98 38V63C98 84 83.5 100.5 64 107C44.5 100.5 30 84 30 63V38L64 24Z" fill="#FFFFFF" fill-opacity="0.95"/>
-                <path d="M68 42L50 67H63L60 88L78 63H65L68 42Z" fill="#4F46E5"/>
-              </svg>
-              <div>
-                <h1 class="bt-title">Brainrot Tax</h1>
-                <p class="bt-subtitle">Pay the gatekeeper to keep scrolling.</p>
-              </div>
+    const modeALabel = customStudyDeck.length > 0 ? "Mode A: Study Quiz" : "Mode A: CS Quiz";
+
+    overlayEl.innerHTML = `
+      <div class="bt-card" id="bt-card" role="dialog" aria-modal="true" aria-label="Brainrot Tax Gatekeeper">
+        <div class="bt-header">
+          <div class="bt-brand">
+            <svg class="bt-logo" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="btLogoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#6366F1"/>
+                  <stop offset="55%" stop-color="#8B5CF6"/>
+                  <stop offset="100%" stop-color="#EC4899"/>
+                </linearGradient>
+              </defs>
+              <rect x="0" y="0" width="128" height="128" rx="28" fill="url(#btLogoGrad)"/>
+              <path d="M64 24L98 38V63C98 84 83.5 100.5 64 107C44.5 100.5 30 84 30 63V38L64 24Z" fill="#FFFFFF" fill-opacity="0.95"/>
+              <path d="M68 42L50 67H63L60 88L78 63H65L68 42Z" fill="#4F46E5"/>
+            </svg>
+            <div>
+              <h1 class="bt-title">Brainrot Tax</h1>
+              <p class="bt-subtitle">Pay the gatekeeper to keep scrolling.</p>
             </div>
-            <span class="bt-site-pill">${escapeHtml(CURRENT_SITE)}</span>
           </div>
+          <span class="bt-site-pill">${escapeHtml(CURRENT_SITE)}</span>
+        </div>
 
-          <div class="bt-tabs">
-            <button
-              id="bt-tab-quiz"
-              class="bt-tab ${activeMode === "quiz" ? "active" : ""}"
-              type="button"
-            >
-              Mode A: CS Quiz
-            </button>
-            <button
-              id="bt-tab-excuse"
-              class="bt-tab ${activeMode === "excuse" ? "active" : ""}"
-              type="button"
-              ${excuseRejectedThisCycle ? "disabled" : ""}
-              title="${excuseRejectedThisCycle ? "Excuse rejected — solve the CS quiz!" : "Plead your case to Gemini"}"
-            >
-              Mode B: AI Judge${excuseRejectedThisCycle ? " (Locked)" : ""}
-            </button>
-          </div>
+        ${tamperBannerHtml}
+        ${streakBarHtml}
 
-          <div class="bt-body">${bodyHtml}</div>
+        <div class="bt-tabs">
+          <button
+            id="bt-tab-quiz"
+            class="bt-tab ${activeMode === "quiz" ? "active" : ""}"
+            type="button"
+          >
+            ${modeALabel}
+          </button>
+          <button
+            id="bt-tab-excuse"
+            class="bt-tab ${activeMode === "excuse" ? "active" : ""}"
+            type="button"
+            ${excuseRejectedThisCycle ? "disabled" : ""}
+            title="${excuseRejectedThisCycle ? "Excuse rejected — solve the quiz!" : "Plead your case to Gemini"}"
+          >
+            Mode B: AI Judge${excuseRejectedThisCycle ? " (Locked)" : ""}
+          </button>
+        </div>
 
-          <div class="bt-footer-note">
-            <span>Overlay cannot be dismissed without passing.</span>
-            <span>Pass = 10 min unlock</span>
-          </div>
+        <div class="bt-body">${bodyHtml}</div>
+
+        <div class="bt-footer-note">
+          <span>Overlay cannot be dismissed without passing.</span>
+          <span>Pass = ${passDurationMinutes} min unlock</span>
         </div>
       </div>
     `;
@@ -737,23 +661,22 @@
     bindOverlayEvents();
   }
 
-  function triggerShake() {
-    const card = shadowRoot?.getElementById("bt-card");
-    if (!card) return;
-    card.classList.remove("bt-shake");
-    void card.offsetWidth;
-    card.classList.add("bt-shake");
+  function scheduleUnlockDismiss(delayMs) {
+    if (autoUnlockTimer) clearTimeout(autoUnlockTimer);
+    autoUnlockTimer = setTimeout(() => {
+      hideOverlay();
+    }, delayMs);
   }
 
   function bindOverlayEvents() {
-    if (!shadowRoot) return;
+    if (!overlayEl) return;
 
-    const tabQuiz = shadowRoot.getElementById("bt-tab-quiz");
-    const tabExcuse = shadowRoot.getElementById("bt-tab-excuse");
+    const tabQuiz = overlayEl.querySelector("#bt-tab-quiz");
+    const tabExcuse = overlayEl.querySelector("#bt-tab-excuse");
 
     if (tabQuiz) {
       tabQuiz.addEventListener("click", () => {
-        if (activeMode === "quiz") return;
+        if (activeMode === "quiz" || isUnlockingInThisTab) return;
         activeMode = "quiz";
         quizLocked = false;
         renderOverlay();
@@ -762,15 +685,15 @@
 
     if (tabExcuse) {
       tabExcuse.addEventListener("click", () => {
-        if (excuseRejectedThisCycle || activeMode === "excuse") return;
+        if (excuseRejectedThisCycle || activeMode === "excuse" || isUnlockingInThisTab) return;
         activeMode = "excuse";
         renderOverlay();
       });
     }
 
     if (activeMode === "quiz") {
-      const optionBtns = shadowRoot.querySelectorAll(".bt-option");
-      const feedbackEl = shadowRoot.getElementById("bt-quiz-feedback");
+      const optionBtns = overlayEl.querySelectorAll(".bt-option");
+      const feedbackEl = overlayEl.querySelector("#bt-quiz-feedback");
 
       optionBtns.forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -778,50 +701,96 @@
           quizLocked = true;
 
           const chosenIdx = Number(btn.dataset.idx);
-          const isCorrect = chosenIdx === currentQuestion.answerIndex;
+          const isCorrect = chosenIdx === currentQuestion.correctIndex;
 
           optionBtns.forEach((b) => {
             b.disabled = true;
             const bIdx = Number(b.dataset.idx);
-            if (bIdx === currentQuestion.answerIndex) {
+            if (bIdx === currentQuestion.correctIndex) {
               b.classList.add("correct");
             } else if (bIdx === chosenIdx && !isCorrect) {
               b.classList.add("wrong");
             }
           });
 
-          if (isCorrect) {
-            feedbackEl.innerHTML = `
-              <div class="bt-feedback success">
-                <strong>Correct! Tax paid.</strong><br/>
-                ${escapeHtml(currentQuestion.explanation)}<br/>
-                <em>Unlocking ${escapeHtml(CURRENT_SITE)} for 10 minutes...</em>
-              </div>
-            `;
+          const totalRequired = getTotalRequiredQuestions();
 
-            const res = await safeSendMessage({
-              type: "RECORD_QUIZ_PASS",
+          if (isCorrect) {
+            currentStreak += 1;
+            updateStreakUi();
+
+            await safeSendMessage({
+              type: "RECORD_QUESTION_SOLVED",
               site: CURRENT_SITE
             });
-            unlockUntil = res?.unlockUntil || Date.now() + 10 * 60 * 1000;
-            wasUnlocked = true;
 
-            setTimeout(() => {
-              hideOverlay();
-            }, 1300);
+            if (currentStreak < totalRequired) {
+              feedbackEl.innerHTML = `
+                <div class="bt-feedback success">
+                  <strong>Correct! Streak ${currentStreak}/${totalRequired} — keep going!</strong><br/>
+                  ${escapeHtml(currentQuestion.roastExplanation)}
+                </div>
+                <div class="bt-actions">
+                  <button id="bt-next-question" class="bt-btn bt-btn-primary" type="button">
+                    Next Question →
+                  </button>
+                </div>
+              `;
+              const nextBtn = overlayEl.querySelector("#bt-next-question");
+              if (nextBtn) {
+                nextBtn.addEventListener("click", () => {
+                  currentQuestion = pickNextQuestion();
+                  quizLocked = false;
+                  renderOverlay();
+                });
+              }
+            } else {
+              isUnlockingInThisTab = true;
+              const res = await safeSendMessage({
+                type: "RECORD_UNLOCK",
+                site: CURRENT_SITE
+              });
+              const grantedMinutes = Number(res?.durationMinutes) || passDurationMinutes;
+              unlockUntil = res?.unlockUntil || Date.now() + grantedMinutes * 60 * 1000;
+              wasUnlocked = true;
+
+              feedbackEl.innerHTML = `
+                <div class="bt-feedback success">
+                  <strong>Tax Paid! Unlocking for ${grantedMinutes} minutes...</strong><br/>
+                  ${escapeHtml(currentQuestion.roastExplanation)}
+                  <span class="bt-unlock-note">Enjoy your ${grantedMinutes}-minute pass on ${escapeHtml(CURRENT_SITE)}.</span>
+                </div>
+                <div class="bt-actions">
+                  <button id="bt-continue-btn" class="bt-btn bt-btn-success" type="button">
+                    Continue to ${escapeHtml(CURRENT_SITE)} →
+                  </button>
+                </div>
+              `;
+
+              const continueBtn = overlayEl.querySelector("#bt-continue-btn");
+              if (continueBtn) {
+                continueBtn.addEventListener("click", () => {
+                  hideOverlay();
+                });
+              }
+
+              scheduleUnlockDismiss(1500);
+            }
           } else {
+            currentStreak = 0;
+            updateStreakUi();
             triggerShake();
             feedbackEl.innerHTML = `
               <div class="bt-feedback error">
-                <strong>Not quite.</strong> ${escapeHtml(currentQuestion.explanation)}
+                <strong>Wrong! Streak reset to 0/${totalRequired}.</strong> ${escapeHtml(currentQuestion.roastExplanation)}
               </div>
               <div class="bt-actions">
                 <button id="bt-next-question" class="bt-btn bt-btn-primary" type="button">
-                  Try Another Question →
+                  Next Question →
                 </button>
               </div>
             `;
-            const nextBtn = shadowRoot.getElementById("bt-next-question");
+            const nextBtn = overlayEl.querySelector("#bt-next-question");
             if (nextBtn) {
               nextBtn.addEventListener("click", () => {
                 currentQuestion = pickNextQuestion();
@@ -833,7 +802,7 @@
         });
       });
     } else {
-      const switchBtn = shadowRoot.getElementById("bt-switch-quiz");
+      const switchBtn = overlayEl.querySelector("#bt-switch-quiz");
       if (switchBtn) {
         switchBtn.addEventListener("click", () => {
           activeMode = "quiz";
@@ -842,26 +811,31 @@
         });
       }
 
-      const textarea = shadowRoot.getElementById("bt-excuse-input");
-      const charCount = shadowRoot.getElementById("bt-char-count");
-      const submitBtn = shadowRoot.getElementById("bt-submit-excuse");
-      const feedbackEl = shadowRoot.getElementById("bt-excuse-feedback");
+      const textarea = overlayEl.querySelector("#bt-excuse-input");
+      const charCount = overlayEl.querySelector("#bt-char-count");
+      const submitBtn = overlayEl.querySelector("#bt-submit-excuse");
+      const feedbackEl = overlayEl.querySelector("#bt-excuse-feedback");
 
       if (textarea && charCount) {
         textarea.addEventListener("input", () => {
           charCount.textContent = `${textarea.value.length} / 400`;
         });
         textarea.addEventListener("keydown", (e) => {
-          // Ctrl+Enter / Cmd+Enter submits
           if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && submitBtn && !submitBtn.disabled) {
             e.preventDefault();
             submitBtn.click();
           }
         });
+        // Focus textarea for immediate typing
+        textarea.focus();
       }
 
       if (submitBtn && textarea && feedbackEl) {
         submitBtn.addEventListener("click", async () => {
+          if (isUnlockingInThisTab) {
+            hideOverlay();
+            return;
+          }
           const excuse = textarea.value.trim();
           if (!excuse) {
             triggerShake();
@@ -903,22 +877,27 @@
           }
 
           if (res.approved) {
-            unlockUntil = res.unlockUntil || Date.now() + 10 * 60 * 1000;
+            isUnlockingInThisTab = true;
+            const grantedMinutes = Number(res.durationMinutes) || passDurationMinutes;
+            unlockUntil = res.unlockUntil || Date.now() + grantedMinutes * 60 * 1000;
             wasUnlocked = true;
             feedbackEl.innerHTML = `
               <div class="bt-feedback success">
-                <strong>Approved (10-Minute Pass):</strong><br/>
+                <strong>Approved (${grantedMinutes}-Minute Pass):</strong><br/>
                 ${escapeHtml(res.verdict)}
+                <span class="bt-unlock-note">Unlocking ${escapeHtml(CURRENT_SITE)} for ${grantedMinutes} minutes...</span>
               </div>
             `;
-            submitBtn.textContent = "Unlocked!";
-            setTimeout(() => {
-              hideOverlay();
-            }, 2100);
+            submitBtn.classList.remove("bt-btn-primary");
+            submitBtn.classList.add("bt-btn-success");
+            submitBtn.disabled = false;
+            submitBtn.textContent = `Continue to ${CURRENT_SITE} →`;
+
+            scheduleUnlockDismiss(2800);
           } else {
-            // Rejected: roast them and force Mode A
+            // Rejected: show roast banner, lock Mode B for this cycle, and force Mode A
             excuseRejectedThisCycle = true;
-            roastBannerText = res.verdict || "Weak excuse. Back to the CS quiz.";
+            roastBannerText = res.verdict || "Weak excuse. Back to the quiz with you.";
             activeMode = "quiz";
             currentQuestion = pickNextQuestion();
             quizLocked = false;
@@ -930,18 +909,161 @@
     }
   }
 
-  function ensureOverlayMounted() {
-    if (!isOverlayOpen || !overlayHost) return;
-    if (!document.documentElement.contains(overlayHost)) {
-      document.documentElement.appendChild(overlayHost);
+  function createOverlayElement() {
+    const el = document.createElement("div");
+    el.id = "brainrot-tax-overlay";
+    el.setAttribute("data-brainrot-tax", "gatekeeper");
+
+    // CRITICAL: Stop keydown, keyup, and keypress propagation in the bubble phase
+    // on #brainrot-tax-overlay so typing Spacebar, k, j, l, f, m inside Mode B's
+    // <textarea> NEVER triggers YouTube/Reddit/X/Instagram keyboard shortcuts.
+    const stopKeyBubble = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+      }
+      e.stopPropagation();
+    };
+    el.addEventListener("keydown", stopKeyBubble, false);
+    el.addEventListener("keyup", stopKeyBubble, false);
+    el.addEventListener("keypress", stopKeyBubble, false);
+    return el;
+  }
+
+  function disconnectAntiTamperGuards() {
+    if (domObserver) {
+      domObserver.disconnect();
+      domObserver = null;
     }
+    if (attrObserver) {
+      attrObserver.disconnect();
+      attrObserver = null;
+    }
+    if (tamperGuardInterval) {
+      clearInterval(tamperGuardInterval);
+      tamperGuardInterval = null;
+    }
+  }
+
+  function isOverlayVisuallyTampered() {
+    if (!overlayEl || !document.documentElement.contains(overlayEl)) {
+      return true;
+    }
+    if (overlayEl.hidden) {
+      return true;
+    }
+    // Brief grace window right after internal mount for layout settling
+    if (Date.now() - overlayMountedAt < 350) {
+      return false;
+    }
+    const cs = window.getComputedStyle(overlayEl);
+    if (!cs) return false;
+    if (cs.display === "none") return true;
+    if (cs.visibility === "hidden" || cs.visibility === "collapse") return true;
+    if (parseFloat(cs.opacity) < 0.9) return true;
+    if (cs.pointerEvents === "none") return true;
+    const z = Number(cs.zIndex);
+    if (Number.isNaN(z) || z < 2147483647) return true;
+
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (vw > 0 && vh > 0) {
+      const rect = overlayEl.getBoundingClientRect();
+      if (rect.width < vw * 0.8 || rect.height < vh * 0.8) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function attachAntiTamperGuards() {
+    disconnectAntiTamperGuards();
+    if (!isOverlayOpen || !overlayEl) return;
+
+    domObserver = new MutationObserver(() => {
+      if (!isOverlayOpen || isInternalUpdate || isUnlockingInThisTab) return;
+      if (!overlayEl || !document.documentElement.contains(overlayEl)) {
+        handleTamperDetected("removed");
+      }
+    });
+    domObserver.observe(document.documentElement, { childList: true });
+
+    attrObserver = new MutationObserver(() => {
+      if (!isOverlayOpen || isInternalUpdate || isUnlockingInThisTab) return;
+      if (isOverlayVisuallyTampered() || (overlayEl && (overlayEl.hasAttribute("style") || overlayEl.hasAttribute("hidden") || overlayEl.classList.length > 0))) {
+        handleTamperDetected("attribute");
+      }
+    });
+    attrObserver.observe(overlayEl, {
+      attributes: true,
+      attributeFilter: ["style", "class", "hidden"]
+    });
+
+    tamperGuardInterval = setInterval(() => {
+      if (!isOverlayOpen || isInternalUpdate || isUnlockingInThisTab) return;
+      if (isOverlayVisuallyTampered()) {
+        handleTamperDetected("computed-style");
+      }
+    }, 500);
+  }
+
+  function handleTamperDetected() {
+    if (!isOverlayOpen || isInternalUpdate || isUnlockingInThisTab) return;
+    const now = Date.now();
+    if (now - lastTamperAt < 1000) return;
+    lastTamperAt = now;
+
+    tamperPenaltyQuestions += 1;
+    inspectAttemptsCount += 1;
+    tamperBannerText = `DevTools tampering detected! Inspect attempt #${inspectAttemptsCount} logged. +1 extra question added to your tax.`;
+
+    // Remove any tampered node and re-inject a fresh overlay inside isInternalUpdate guard
+    isInternalUpdate = true;
+    try {
+      disconnectAntiTamperGuards();
+      const existing = document.querySelectorAll("#brainrot-tax-overlay");
+      existing.forEach((node) => {
+        if (node.parentNode) node.parentNode.removeChild(node);
+      });
+      if (overlayEl && overlayEl.parentNode) {
+        overlayEl.parentNode.removeChild(overlayEl);
+      }
+
+      overlayEl = createOverlayElement();
+      overlayMountedAt = Date.now();
+      document.documentElement.appendChild(overlayEl);
+      renderOverlay();
+      triggerShake();
+      attachAntiTamperGuards();
+      if (domObserver) domObserver.takeRecords();
+      if (attrObserver) attrObserver.takeRecords();
+    } finally {
+      isInternalUpdate = false;
+    }
+
+    safeSendMessage({
+      type: "RECORD_INSPECT_ATTEMPT",
+      site: CURRENT_SITE
+    }).then((res) => {
+      if (res?.ok && typeof res.inspectAttempts === "number") {
+        inspectAttemptsCount = res.inspectAttempts;
+        tamperBannerText = `DevTools tampering detected! Inspect attempt #${inspectAttemptsCount} logged. +1 extra question added to your tax.`;
+        const bannerTextEl = overlayEl?.querySelector("#bt-tamper-banner-text");
+        if (bannerTextEl) {
+          bannerTextEl.textContent = tamperBannerText;
+        }
+      }
+    });
   }
 
   function showOverlay() {
     if (isOverlayOpen || !siteEnabled) return;
     isOverlayOpen = true;
+    isUnlockingInThisTab = false;
     excuseRejectedThisCycle = false;
     roastBannerText = "";
+    tamperPenaltyQuestions = 0;
+    tamperBannerText = "";
+    currentStreak = 0;
     activeMode = "quiz";
     quizLocked = false;
     currentQuestion = pickNextQuestion();
@@ -949,64 +1071,88 @@
     flushActiveSeconds();
     lockPage();
 
-    overlayHost = document.createElement("div");
-    overlayHost.setAttribute("data-brainrot-tax", "gatekeeper");
-    // Prevent key events typed inside our Shadow DOM from bubbling to host-page
-    // shortcut handlers (e.g., YouTube Space/k/j/l/f/m) which see the retargeted <div>.
-    const stopBubble = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
+    isInternalUpdate = true;
+    try {
+      overlayEl = createOverlayElement();
+      overlayMountedAt = Date.now();
+      document.documentElement.appendChild(overlayEl);
+      renderOverlay();
+      attachAntiTamperGuards();
+      if (domObserver) domObserver.takeRecords();
+      if (attrObserver) attrObserver.takeRecords();
+    } finally {
+      isInternalUpdate = false;
+    }
+
+    // Refresh latest inflation tier & inspectAttempts from background.js
+    safeSendMessage({
+      type: "GET_SITE_STATE",
+      site: CURRENT_SITE
+    }).then((res) => {
+      if (!res || !res.ok || !isOverlayOpen) return;
+      applySiteState(res);
+      if (!quizLocked && !isUnlockingInThisTab) {
+        isInternalUpdate = true;
+        try {
+          renderOverlay();
+          if (attrObserver) attrObserver.takeRecords();
+        } finally {
+          isInternalUpdate = false;
+        }
+      } else {
+        updateStreakUi();
       }
-      e.stopPropagation();
-    };
-    overlayHost.addEventListener("keydown", stopBubble);
-    overlayHost.addEventListener("keyup", stopBubble);
-    overlayHost.addEventListener("keypress", stopBubble);
-    shadowRoot = overlayHost.attachShadow({ mode: "closed" });
-    document.documentElement.appendChild(overlayHost);
-
-    renderOverlay();
-
-    if (domObserver) domObserver.disconnect();
-    domObserver = new MutationObserver(() => {
-      ensureOverlayMounted();
     });
-    domObserver.observe(document.documentElement, { childList: true });
   }
 
   function hideOverlay() {
     if (!isOverlayOpen) return;
     isOverlayOpen = false;
+    isUnlockingInThisTab = false;
 
-    if (domObserver) {
-      domObserver.disconnect();
-      domObserver = null;
+    if (autoUnlockTimer) {
+      clearTimeout(autoUnlockTimer);
+      autoUnlockTimer = null;
     }
 
-    if (overlayHost && overlayHost.parentNode) {
-      overlayHost.parentNode.removeChild(overlayHost);
+    isInternalUpdate = true;
+    try {
+      disconnectAntiTamperGuards();
+      if (overlayEl && overlayEl.parentNode) {
+        overlayEl.parentNode.removeChild(overlayEl);
+      }
+      overlayEl = null;
+    } finally {
+      isInternalUpdate = false;
     }
-    overlayHost = null;
-    shadowRoot = null;
+
     graceElapsedSeconds = 0;
-
     unlockPage();
   }
 
   async function syncInitialState() {
-    const res = await safeSendMessage({
-      type: "GET_SITE_STATE",
-      site: CURRENT_SITE
-    });
+    const [res, localData] = await Promise.all([
+      safeSendMessage({
+        type: "GET_SITE_STATE",
+        site: CURRENT_SITE
+      }),
+      chrome.storage.local.get(["studyDeck", "studyDeckMeta"]).catch(() => ({}))
+    ]);
+
+    if (localData) {
+      customStudyDeck = sanitizeStudyDeck(localData.studyDeck);
+      if (localData.studyDeckMeta && typeof localData.studyDeckMeta === "object") {
+        customStudyDeckMeta = localData.studyDeckMeta;
+      }
+    }
+
     if (!res || !res.ok) return;
 
-    siteEnabled = Boolean(res.enabled);
-    unlockUntil = Number(res.unlockUntil || 0);
-    hasApiKey = Boolean(res.hasApiKey);
+    applySiteState(res);
     wasUnlocked = unlockUntil > Date.now();
   }
 
-  // Listen for live popup toggles, unlock changes from sibling tabs, or API key saves
+  // React live to storage changes (popup toggles, sibling-tab unlocks, API key, studyDeck)
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
 
@@ -1023,7 +1169,7 @@
       unlockUntil = Number(nextUnlockMap[CURRENT_SITE] || 0);
       if (unlockUntil > Date.now()) {
         wasUnlocked = true;
-        if (isOverlayOpen) {
+        if (isOverlayOpen && !isUnlockingInThisTab) {
           hideOverlay();
         }
       }
@@ -1031,7 +1177,25 @@
 
     if (changes.geminiApiKey) {
       hasApiKey = Boolean(String(changes.geminiApiKey.newValue || "").trim());
-      if (isOverlayOpen && activeMode === "excuse") {
+      if (isOverlayOpen && activeMode === "excuse" && !isUnlockingInThisTab) {
+        renderOverlay();
+      }
+    }
+
+    if (changes.studyDeck || changes.studyDeckMeta) {
+      if (changes.studyDeck) {
+        customStudyDeck = sanitizeStudyDeck(changes.studyDeck.newValue);
+        for (const k of Array.from(usedQuestionKeys)) {
+          if (k.startsWith("custom:")) {
+            usedQuestionKeys.delete(k);
+          }
+        }
+      }
+      if (changes.studyDeckMeta) {
+        customStudyDeckMeta = changes.studyDeckMeta.newValue || { sourceName: "", updatedAt: 0 };
+      }
+      if (isOverlayOpen && activeMode === "quiz" && !quizLocked && !isUnlockingInThisTab) {
+        currentQuestion = pickNextQuestion();
         renderOverlay();
       }
     }
@@ -1047,7 +1211,7 @@
     flushActiveSeconds();
   });
 
-  // Main 1-second heartbeat for active tracking + 60s gatekeeper timer
+  // Main 1-second heartbeat for active time tracking + 60s gatekeeper timer
   syncInitialState().then(() => {
     setInterval(() => {
       if (!siteEnabled) return;

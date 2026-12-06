@@ -24,66 +24,196 @@
         </svg>
         <div>
           <h1 class="title">Brainrot Tax</h1>
-          <p class="subtitle">Daily Doomscroll Ledger</p>
+          <p class="subtitle">Daily Doomscroll Gatekeeper</p>
         </div>
       </div>
       <span class="date-badge" id="today-date">Today</span>
     </header>
 
-    <section class="stats-grid" aria-label="Today's statistics">
-      <div class="stat-card stat-brainrot">
-        <span class="stat-label">Brainrot Minutes</span>
-        <span class="stat-value" id="stat-minutes">0.0m</span>
-        <span class="stat-sub">Active on tracked sites</span>
-      </div>
-      <div class="stat-card stat-solved">
-        <span class="stat-label">Questions Solved</span>
-        <span class="stat-value" id="stat-solved">0</span>
-        <span class="stat-sub">CS tax paid today</span>
-      </div>
-    </section>
+    <nav class="tab-bar" role="tablist" aria-label="Popup sections">
+      <button
+        type="button"
+        id="tab-btn-dashboard"
+        class="tab-btn active"
+        role="tab"
+        aria-selected="true"
+        aria-controls="tab-dashboard"
+        data-tab="dashboard"
+      >
+        Dashboard
+      </button>
+      <button
+        type="button"
+        id="tab-btn-deck"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="tab-deck"
+        data-tab="deck"
+      >
+        <span>Study Deck</span>
+        <span class="tab-pill" id="tab-deck-count">0</span>
+      </button>
+    </nav>
 
-    <section class="panel" aria-label="Tracked sites">
-      <div class="panel-header">
-        <h2 class="panel-title">Gatekept Sites</h2>
-        <span class="panel-hint">60s grace &bull; 10m pass</span>
-      </div>
-      <div class="site-list" id="site-list">
-        <!-- Populated by popup.js -->
-      </div>
-    </section>
+    <!-- TAB 1: DASHBOARD -->
+    <main id="tab-dashboard" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-dashboard">
+      <section class="stats-grid" aria-label="Today's statistics">
+        <div class="stat-card stat-brainrot">
+          <span class="stat-label">Brainrot Minutes</span>
+          <span class="stat-value" id="stat-minutes">0.0m</span>
+          <span class="stat-sub">Active on tracked sites</span>
+        </div>
+        <div class="stat-card stat-solved">
+          <span class="stat-label">Questions Solved</span>
+          <span class="stat-value" id="stat-solved">0</span>
+          <span class="stat-sub">Tax paid today</span>
+        </div>
+      </section>
 
-    <section class="panel" aria-label="Gemini API key settings">
-      <div class="panel-header">
-        <h2 class="panel-title">Gemini API Key (Mode B)</h2>
-        <span class="key-status" id="key-status">Not set</span>
+      <div class="shame-bar">
+        <div class="shame-meta">
+          <span class="shame-pill" id="stat-unlocks">0 unlocks</span>
+          <span class="shame-pill" id="stat-inspects">0 inspect attempts</span>
+        </div>
+        <button type="button" id="print-receipt-btn" class="receipt-trigger-btn">
+          Print Shame Receipt
+        </button>
       </div>
-      <div class="key-row">
-        <div class="input-wrap">
+
+      <section class="panel" aria-label="Tracked sites">
+        <div class="panel-header">
+          <h2 class="panel-title">Gatekept Sites</h2>
+          <span class="panel-hint">60s grace &bull; 10m pass</span>
+        </div>
+        <div class="site-list" id="site-list">
+          <!-- Populated by popup.js -->
+        </div>
+      </section>
+
+      <section class="panel" aria-label="Gemini API key settings">
+        <div class="panel-header">
+          <h2 class="panel-title">Gemini API Key</h2>
+          <span class="key-status" id="key-status">Not set</span>
+        </div>
+        <div class="key-row">
+          <div class="input-wrap">
+            <input
+              type="password"
+              id="api-key-input"
+              class="key-input"
+              placeholder="AIzaSy..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button
+              type="button"
+              id="toggle-key-vis"
+              class="icon-btn"
+              title="Show or hide API key"
+              aria-label="Show or hide API key"
+            >
+              Show
+            </button>
+          </div>
+          <button type="button" id="save-key-btn" class="save-btn">Save</button>
+        </div>
+        <p class="key-note" id="key-feedback">
+          Stored locally in <code>chrome.storage.local</code>. Powers Mode B &amp; Study Deck.
+        </p>
+      </section>
+    </main>
+
+    <!-- TAB 2: STUDY DECK -->
+    <section id="tab-deck" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-deck" hidden>
+      <div class="panel deck-status-card">
+        <div class="deck-status-top">
+          <div>
+            <h2 class="panel-title">Active Study Deck</h2>
+            <p class="deck-source" id="deck-source">Using 15 built-in CS fallback questions</p>
+          </div>
+          <span class="deck-badge" id="deck-badge">0 Custom</span>
+        </div>
+        <div class="deck-status-actions">
+          <span class="deck-updated" id="deck-updated">Upload a PDF or paste notes below</span>
+          <button type="button" id="clear-deck-btn" class="danger-btn" disabled>Clear Deck</button>
+        </div>
+      </div>
+
+      <div class="panel deck-upload-panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Upload Study Material</h2>
+          <span class="panel-hint">.pdf, .txt, .md</span>
+        </div>
+
+        <label class="file-drop" for="deck-file-input" id="file-drop-label">
           <input
-            type="password"
-            id="api-key-input"
-            class="key-input"
-            placeholder="AIzaSy..."
-            autocomplete="off"
-            spellcheck="false"
+            type="file"
+            id="deck-file-input"
+            class="file-input"
+            accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
           />
-          <button
-            type="button"
-            id="toggle-key-vis"
-            class="icon-btn"
-            title="Show or hide API key"
-            aria-label="Show or hide API key"
-          >
-            Show
+          <span class="file-drop-icon" aria-hidden="true">&#128196;</span>
+          <span class="file-drop-text" id="file-drop-text">Choose a PDF, TXT, or MD file</span>
+          <span class="file-drop-sub" id="file-drop-sub">PDFs are sent directly to Gemini</span>
+        </label>
+
+        <div class="selected-file-row" id="selected-file-row" hidden>
+          <span class="selected-file-name" id="selected-file-name"></span>
+          <button type="button" id="remove-file-btn" class="ghost-btn">Remove</button>
+        </div>
+
+        <div class="notes-group">
+          <label class="notes-label" for="deck-notes-input">Or paste raw study notes</label>
+          <textarea
+            id="deck-notes-input"
+            class="notes-textarea"
+            rows="4"
+            placeholder="Paste lecture notes, key concepts, definitions, or code snippets..."
+            spellcheck="false"
+          ></textarea>
+        </div>
+
+        <button type="button" id="generate-deck-btn" class="primary-btn">
+          <span class="btn-spinner" id="generate-spinner" hidden aria-hidden="true"></span>
+          <span id="generate-btn-text">Generate 15 Questions with Gemini</span>
+        </button>
+
+        <div class="deck-feedback" id="deck-feedback" role="status" aria-live="polite" hidden></div>
+      </div>
+    </section>
+
+    <!-- RECEIPT OF SHAME PREVIEW MODAL -->
+    <div id="receipt-modal" class="receipt-modal" role="dialog" aria-modal="true" aria-labelledby="receipt-modal-title" hidden>
+      <div class="receipt-drawer">
+        <div class="receipt-drawer-header">
+          <div>
+            <h2 class="receipt-drawer-title" id="receipt-modal-title">Receipt of Shame</h2>
+            <p class="receipt-drawer-sub">Thermal proof of today's doomscrolling</p>
+          </div>
+          <button type="button" id="receipt-close-btn" class="ghost-btn">Close</button>
+        </div>
+
+        <div class="receipt-preview-wrap">
+          <img
+            id="receipt-preview-img"
+            class="receipt-preview-img"
+            alt="Brainrot Tax Receipt of Shame"
+          />
+        </div>
+
+        <div class="receipt-actions">
+          <button type="button" id="receipt-copy-btn" class="receipt-action-btn copy-btn">
+            Copy Image
+          </button>
+          <button type="button" id="receipt-download-btn" class="receipt-action-btn download-btn">
+            Download PNG
           </button>
         </div>
-        <button type="button" id="save-key-btn" class="save-btn">Save</button>
+
+        <div class="deck-feedback" id="receipt-feedback" role="status" aria-live="polite" hidden></div>
       </div>
-      <p class="key-note" id="key-feedback">
-        Stored locally in <code>chrome.storage.local</code>. Optional for Mode B.
-      </p>
-    </section>
+    </div>
   </div>
 
   <script src="popup.js"></script>
