@@ -9,6 +9,7 @@ const SITES = [
 
 const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-3.5-flash-lite"];
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+const DB_API_BASE = "http://localhost:3456/api";
 
 const STUDY_DECK_PROMPT = `You are a brutally sarcastic senior staff engineer writing a quiz to gatekeep a procrastinating student's doomscrolling.
 Based ONLY on the provided study material, generate EXACTLY 15 conceptual multiple-choice questions that test deep understanding (not trivial word matching).
@@ -31,7 +32,9 @@ Rules:
 - Output raw JSON only, no markdown fences or extra commentary.`;
 
 let cachedState = null;
-let selectedFile = null;
+let selectedFiles = [];
+let savedDecks = [];
+let dbConnected = false;
 let countdownTimer = null;
 let lastReceiptCanvas = null;
 
@@ -488,31 +491,221 @@ function setDeckFeedback(message, type) {
   el.className = `deck-feedback ${type || ""}`.trim();
 }
 
-function setGeneratingState(isLoading) {
+function setGeneratingState(isLoading, customLabel) {
   const btn = document.getElementById("generate-deck-btn");
   const spinner = document.getElementById("generate-spinner");
   const btnText = document.getElementById("generate-btn-text");
   btn.disabled = isLoading;
   spinner.hidden = !isLoading;
   btnText.textContent = isLoading
-    ? "Generating 15 Questions..."
-    : "Generate 15 Questions with Gemini";
+    ? (customLabel || "Generating & Saving...")
+    : "Generate & Save to MongoDB";
 }
 
-function updateSelectedFileUI() {
-  const fileRow = document.getElementById("selected-file-row");
-  const fileNameEl = document.getElementById("selected-file-name");
-  const dropText = document.getElementById("file-drop-text");
-
-  if (selectedFile) {
-    fileRow.hidden = false;
-    fileNameEl.textContent = selectedFile.name;
-    dropText.textContent = "Click to replace file";
+function setDbStatus(connected, label) {
+  dbConnected = Boolean(connected);
+  const pill = document.getElementById("db-status-pill");
+  if (!pill) return;
+  pill.classList.remove("connected", "offline");
+  if (dbConnected) {
+    pill.textContent = label || "MongoDB Connected";
+    pill.classList.add("connected");
   } else {
-    fileRow.hidden = true;
-    fileNameEl.textContent = "";
-    dropText.textContent = "Choose a PDF, TXT, or MD file";
+    pill.textContent = label || "DB Offline (Local)";
+    pill.classList.add("offline");
   }
+}
+
+function renderSavedDecksList(decks) {
+  const listEl = document.getElementById("saved-decks-list");
+  const countEl = document.getElementById("saved-decks-count");
+  if (!listEl || !countEl) return;
+
+  const items = Array.isArray(decks) ? decks : [];
+  countEl.textContent = `${items.length} file${items.length === 1 ? "" : "s"}`;
+  listEl.innerHTML = "";
+
+  if (items.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "saved-decks-empty";
+    empty.textContent = dbConnected
+      ? "No files saved in MongoDB yet. Upload PDFs, TXT, MD, or notes below."
+      : "Start server (npm start in server/) to sync persistent multi-file decks with MongoDB.";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  for (const deck of items) {
+    const row = document.createElement("div");
+    row.className = "saved-deck-item" + (deck.enabled ? "" : " disabled");
+
+    const info = document.createElement("div");
+    info.className = "saved-deck-info";
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "saved-deck-name";
+    nameEl.textContent = deck.name;
+    nameEl.title = deck.name;
+
+    const metaEl = document.createElement("span");
+    metaEl.className = "saved-deck-meta";
+    const qCount = deck.questionCount ?? (Array.isArray(deck.questions) ? deck.questions.length : 0);
+    const datePart = formatUpdatedAt(deck.createdAt).replace(/^Updated\s*/, "");
+    metaEl.textContent = `${qCount} Qs${datePart ? " • " + datePart : ""}`;
+
+    info.appendChild(nameEl);
+    info.appendChild(metaEl);
+
+    const controls = document.createElement("div");
+    controls.className = "saved-deck-controls";
+
+    const toggleLabel = document.createElement("label");
+    toggleLabel.className = "switch mini";
+    toggleLabel.title = deck.enabled ? "Disable deck in quiz pool" : "Enable deck in quiz pool";
+
+    const toggleInput = document.createElement("input");
+    toggleInput.type = "checkbox";
+    toggleInput.checked = Boolean(deck.enabled);
+    toggleInput.setAttribute("aria-label", `Toggle study deck ${deck.name}`);
+    toggleInput.addEventListener("change", async () => {
+      try {
+        const res = await fetch(`${DB_API_BASE}/decks/${encodeURIComponent(deck.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: toggleInput.checked })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await syncDecksFromMongoDB();
+      } catch (err) {
+        toggleInput.checked = !toggleInput.checked;
+        setDeckFeedback(`Failed to update "${deck.name}": ${err.message}`, "error");
+      }
+    });
+
+    const slider = document.createElement("span");
+    slider.className = "slider";
+    toggleLabel.appendChild(toggleInput);
+    toggleLabel.appendChild(slider);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "deck-del-btn";
+    delBtn.title = `Delete "${deck.name}" from MongoDB`;
+    delBtn.setAttribute("aria-label", `Delete ${deck.name}`);
+    delBtn.textContent = "×";
+    delBtn.addEventListener("click", async () => {
+      try {
+        const res = await fetch(`${DB_API_BASE}/decks/${encodeURIComponent(deck.id)}`, {
+          method: "DELETE"
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await syncDecksFromMongoDB();
+        setDeckFeedback(`Deleted "${deck.name}" from MongoDB.`, "success");
+      } catch (err) {
+        setDeckFeedback(`Failed to delete "${deck.name}": ${err.message}`, "error");
+      }
+    });
+
+    controls.appendChild(toggleLabel);
+    controls.appendChild(delBtn);
+
+    row.appendChild(info);
+    row.appendChild(controls);
+    listEl.appendChild(row);
+  }
+}
+
+async function syncDecksFromMongoDB() {
+  try {
+    const res = await fetch(`${DB_API_BASE}/decks`, { method: "GET" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || "DB error");
+
+    setDbStatus(true, "MongoDB Connected");
+    savedDecks = Array.isArray(data.decks) ? data.decks : [];
+    const activeQuestions = Array.isArray(data.activeQuestions) ? data.activeQuestions : [];
+    const enabledCount = savedDecks.filter((d) => d.enabled).length;
+
+    const meta = {
+      sourceName:
+        enabledCount > 0
+          ? `${enabledCount} active file${enabledCount === 1 ? "" : "s"} (MongoDB)`
+          : savedDecks.length > 0
+            ? "All MongoDB decks paused"
+            : "",
+      updatedAt: savedDecks[0]?.createdAt || 0
+    };
+
+    await chrome.storage.local.set({
+      studyDeck: activeQuestions,
+      studyDeckMeta: meta
+    });
+
+    renderStudyDeck(activeQuestions, meta);
+    renderSavedDecksList(savedDecks);
+    const clearBtn = document.getElementById("clear-deck-btn");
+    if (clearBtn) {
+      clearBtn.disabled = savedDecks.length === 0 && activeQuestions.length === 0;
+    }
+    return true;
+  } catch {
+    setDbStatus(false, "DB Offline (Local)");
+    renderSavedDecksList([]);
+    return false;
+  }
+}
+
+function updateSelectedFilesUI() {
+  const listEl = document.getElementById("selected-files-list");
+  const dropText = document.getElementById("file-drop-text");
+  if (!listEl) return;
+
+  listEl.innerHTML = "";
+  if (selectedFiles.length === 0) {
+    listEl.hidden = true;
+    dropText.textContent = "Choose one or more PDF, TXT, or MD files";
+    return;
+  }
+
+  listEl.hidden = false;
+  dropText.textContent = `${selectedFiles.length} file${selectedFiles.length === 1 ? "" : "s"} queued — click to add more`;
+
+  selectedFiles.forEach((file, idx) => {
+    const row = document.createElement("div");
+    row.className = "selected-file-row";
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "selected-file-name";
+    nameEl.textContent = file.name;
+    nameEl.title = file.name;
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "ghost-btn";
+    removeBtn.textContent = "Remove";
+    removeBtn.addEventListener("click", () => {
+      selectedFiles.splice(idx, 1);
+      updateSelectedFilesUI();
+    });
+
+    row.appendChild(nameEl);
+    row.appendChild(removeBtn);
+    listEl.appendChild(row);
+  });
+}
+
+async function persistDeckToMongoDB(name, fileType, model, questions) {
+  const res = await fetch(`${DB_API_BASE}/decks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, fileType, model, questions })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data.deck;
 }
 
 async function handleGenerateDeck() {
@@ -531,66 +724,111 @@ async function handleGenerateDeck() {
   const notesInput = document.getElementById("deck-notes-input");
   const pastedNotes = notesInput.value.trim();
 
-  if (!selectedFile && !pastedNotes) {
+  if (selectedFiles.length === 0 && !pastedNotes) {
     setDeckFeedback(
-      "Upload a .pdf, .txt, or .md file or paste some study notes first.",
+      "Upload one or more .pdf, .txt, or .md files or paste some study notes first.",
       "error"
     );
     return;
   }
 
-  setGeneratingState(true);
-  setDeckFeedback("Sending study material to Gemini...", "loading");
+  // Build individual jobs so each uploaded file becomes its own persistent MongoDB deck
+  const jobs = [];
+  for (const file of selectedFiles) {
+    if (isPdfFile(file)) {
+      jobs.push({ kind: "pdf", file, name: file.name, fileType: "pdf" });
+    } else if (isTextFile(file)) {
+      const ext = file.name.toLowerCase().endsWith(".md") ? "md" : "txt";
+      jobs.push({ kind: "text", file, name: file.name, fileType: ext });
+    } else {
+      setDeckFeedback(`Unsupported file "${file.name}". Use .pdf, .txt, or .md.`, "error");
+      return;
+    }
+  }
+  if (pastedNotes) {
+    const firstLine = pastedNotes.split(/\r?\n/)[0].trim().slice(0, 42);
+    jobs.push({
+      kind: "notes",
+      text: pastedNotes,
+      name: firstLine ? `Notes: ${firstLine}` : "Pasted Notes",
+      fileType: "notes"
+    });
+  }
+
+  setGeneratingState(true, `Processing 1 / ${jobs.length}...`);
+
+  let savedToDbCount = 0;
+  let totalQuestionsAdded = 0;
+  let lastModel = "";
+  const localFallbackQuestions = [...(state.studyDeck || [])];
 
   try {
-    const parts = [{ text: STUDY_DECK_PROMPT }];
-    let sourceLabel = "";
+    for (let i = 0; i < jobs.length; i++) {
+      const job = jobs[i];
+      setGeneratingState(true, `Generating (${i + 1}/${jobs.length})...`);
+      setDeckFeedback(`Sending "${job.name}" to Gemini (${i + 1}/${jobs.length})...`, "loading");
 
-    if (selectedFile) {
-      if (isPdfFile(selectedFile)) {
-        const base64 = await readFileAsBase64(selectedFile);
+      const parts = [{ text: STUDY_DECK_PROMPT }];
+      if (job.kind === "pdf") {
+        const base64 = await readFileAsBase64(job.file);
         parts.push({
           inlineData: {
             mimeType: "application/pdf",
             data: base64
           }
         });
-        sourceLabel = selectedFile.name;
-      } else if (isTextFile(selectedFile)) {
-        const fileText = (await readFileAsText(selectedFile)).trim();
-        if (!fileText && !pastedNotes) {
-          throw new Error(`The file "${selectedFile.name}" is empty.`);
+      } else if (job.kind === "text") {
+        const fileText = (await readFileAsText(job.file)).trim();
+        if (!fileText) {
+          throw new Error(`The file "${job.name}" is empty.`);
         }
-        if (fileText) {
-          parts.push({ text: `Study File (${selectedFile.name}):\n${fileText}` });
-        }
-        sourceLabel = selectedFile.name;
+        parts.push({ text: `Study File (${job.name}):\n${fileText}` });
       } else {
-        throw new Error("Unsupported file type. Please upload a .pdf, .txt, or .md file.");
+        parts.push({ text: `Pasted Study Notes:\n${job.text}` });
+      }
+
+      const { questions, model } = await callGeminiForDeck(apiKey, parts);
+      lastModel = model;
+      totalQuestionsAdded += questions.length;
+
+      try {
+        await persistDeckToMongoDB(job.name, job.fileType, model, questions);
+        savedToDbCount += 1;
+      } catch {
+        // Server offline fallback: append locally so generated questions aren't lost
+        for (const q of questions) {
+          localFallbackQuestions.push({ ...q, category: job.name });
+        }
       }
     }
 
-    if (pastedNotes) {
-      parts.push({ text: `Pasted Study Notes:\n${pastedNotes}` });
-      sourceLabel = sourceLabel ? `${sourceLabel} + Notes` : "Pasted Notes";
+    // Clear queued inputs after successful generation
+    selectedFiles = [];
+    document.getElementById("deck-file-input").value = "";
+    updateSelectedFilesUI();
+    notesInput.value = "";
+
+    if (savedToDbCount > 0) {
+      await syncDecksFromMongoDB();
+      setDeckFeedback(
+        `Saved ${savedToDbCount} deck${savedToDbCount === 1 ? "" : "s"} (${totalQuestionsAdded} questions) to MongoDB (${lastModel}).`,
+        "success"
+      );
+    } else {
+      const meta = {
+        sourceName: `${jobs.map((j) => j.name).join(", ")} (Local — DB Offline)`,
+        updatedAt: Date.now()
+      };
+      await chrome.storage.local.set({
+        studyDeck: localFallbackQuestions,
+        studyDeckMeta: meta
+      });
+      renderStudyDeck(localFallbackQuestions, meta);
+      setDeckFeedback(
+        `Saved ${totalQuestionsAdded} questions locally. Start server (npm start in server/) to persist in MongoDB.`,
+        "success"
+      );
     }
-
-    const { questions, model } = await callGeminiForDeck(apiKey, parts);
-    const meta = {
-      sourceName: sourceLabel || "Custom Notes",
-      updatedAt: Date.now()
-    };
-
-    await chrome.storage.local.set({
-      studyDeck: questions,
-      studyDeckMeta: meta
-    });
-
-    renderStudyDeck(questions, meta);
-    setDeckFeedback(
-      `Saved ${questions.length} custom questions from "${meta.sourceName}" (${model}).`,
-      "success"
-    );
   } catch (err) {
     setDeckFeedback(err?.message || "Failed to generate study deck.", "error");
   } finally {
@@ -1031,33 +1269,45 @@ async function init() {
 
   // Study Deck controls (Tab 2)
   const fileInput = document.getElementById("deck-file-input");
-  const removeFileBtn = document.getElementById("remove-file-btn");
   const clearDeckBtn = document.getElementById("clear-deck-btn");
   const generateBtn = document.getElementById("generate-deck-btn");
 
   fileInput.addEventListener("change", () => {
-    selectedFile = fileInput.files?.[0] || null;
-    updateSelectedFileUI();
+    const picked = Array.from(fileInput.files || []);
+    for (const f of picked) {
+      const exists = selectedFiles.some((existing) => existing.name === f.name && existing.size === f.size);
+      if (!exists) {
+        selectedFiles.push(f);
+      }
+    }
+    fileInput.value = "";
+    updateSelectedFilesUI();
     setDeckFeedback("", "");
   });
 
-  removeFileBtn.addEventListener("click", () => {
-    selectedFile = null;
-    fileInput.value = "";
-    updateSelectedFileUI();
-  });
-
   clearDeckBtn.addEventListener("click", async () => {
+    try {
+      if (dbConnected) {
+        await fetch(`${DB_API_BASE}/decks`, { method: "DELETE" });
+      }
+    } catch {
+      // ignore if DB went offline
+    }
+    savedDecks = [];
     const emptyMeta = { sourceName: "", updatedAt: 0 };
     await chrome.storage.local.set({
       studyDeck: [],
       studyDeckMeta: emptyMeta
     });
     renderStudyDeck([], emptyMeta);
-    setDeckFeedback("Custom study deck cleared. Reverted to built-in CS questions.", "success");
+    renderSavedDecksList([]);
+    setDeckFeedback("All custom study decks cleared. Reverted to built-in CS questions.", "success");
   });
 
   generateBtn.addEventListener("click", handleGenerateDeck);
+
+  // Sync persistent multi-file Study Decks from MongoDB on popup open
+  syncDecksFromMongoDB();
 
   // Live refresh via chrome.storage.onChanged
   chrome.storage.onChanged.addListener(async (_changes, area) => {

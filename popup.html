@@ -129,21 +129,34 @@
       <div class="panel deck-status-card">
         <div class="deck-status-top">
           <div>
-            <h2 class="panel-title">Active Study Deck</h2>
+            <div class="deck-title-row">
+              <h2 class="panel-title">Active Study Pool</h2>
+              <span class="db-pill" id="db-status-pill">Connecting DB...</span>
+            </div>
             <p class="deck-source" id="deck-source">Using 15 built-in CS fallback questions</p>
           </div>
           <span class="deck-badge" id="deck-badge">0 Custom</span>
         </div>
         <div class="deck-status-actions">
-          <span class="deck-updated" id="deck-updated">Upload a PDF or paste notes below</span>
-          <button type="button" id="clear-deck-btn" class="danger-btn" disabled>Clear Deck</button>
+          <span class="deck-updated" id="deck-updated">Upload PDFs or notes below</span>
+          <button type="button" id="clear-deck-btn" class="danger-btn" disabled>Clear All</button>
+        </div>
+      </div>
+
+      <div class="panel saved-decks-panel" id="saved-decks-panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Saved Files (MongoDB)</h2>
+          <span class="panel-hint" id="saved-decks-count">0 files</span>
+        </div>
+        <div class="saved-decks-list" id="saved-decks-list">
+          <p class="saved-decks-empty">No files saved yet. Upload below to persist decks in MongoDB.</p>
         </div>
       </div>
 
       <div class="panel deck-upload-panel">
         <div class="panel-header">
           <h2 class="panel-title">Upload Study Material</h2>
-          <span class="panel-hint">.pdf, .txt, .md</span>
+          <span class="panel-hint">Multiple .pdf, .txt, .md</span>
         </div>
 
         <label class="file-drop" for="deck-file-input" id="file-drop-label">
@@ -151,24 +164,22 @@
             type="file"
             id="deck-file-input"
             class="file-input"
+            multiple
             accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
           />
           <span class="file-drop-icon" aria-hidden="true">&#128196;</span>
-          <span class="file-drop-text" id="file-drop-text">Choose a PDF, TXT, or MD file</span>
-          <span class="file-drop-sub" id="file-drop-sub">PDFs are sent directly to Gemini</span>
+          <span class="file-drop-text" id="file-drop-text">Choose one or more PDF, TXT, or MD files</span>
+          <span class="file-drop-sub" id="file-drop-sub">Each file is saved as a persistent deck in MongoDB</span>
         </label>
 
-        <div class="selected-file-row" id="selected-file-row" hidden>
-          <span class="selected-file-name" id="selected-file-name"></span>
-          <button type="button" id="remove-file-btn" class="ghost-btn">Remove</button>
-        </div>
+        <div class="selected-files-list" id="selected-files-list" hidden></div>
 
         <div class="notes-group">
           <label class="notes-label" for="deck-notes-input">Or paste raw study notes</label>
           <textarea
             id="deck-notes-input"
             class="notes-textarea"
-            rows="4"
+            rows="3"
             placeholder="Paste lecture notes, key concepts, definitions, or code snippets..."
             spellcheck="false"
           ></textarea>
@@ -176,7 +187,7 @@
 
         <button type="button" id="generate-deck-btn" class="primary-btn">
           <span class="btn-spinner" id="generate-spinner" hidden aria-hidden="true"></span>
-          <span id="generate-btn-text">Generate 15 Questions with Gemini</span>
+          <span id="generate-btn-text">Generate &amp; Save to MongoDB</span>
         </button>
 
         <div class="deck-feedback" id="deck-feedback" role="status" aria-live="polite" hidden></div>
