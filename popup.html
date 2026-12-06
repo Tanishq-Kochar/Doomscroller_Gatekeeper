@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Brainrot Tax</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="pBg" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#6366F1" />
+              <stop offset="55%" stop-color="#8B5CF6" />
+              <stop offset="100%" stop-color="#EC4899" />
+            </linearGradient>
+          </defs>
+          <rect x="0" y="0" width="128" height="128" rx="28" fill="url(#pBg)" />
+          <path d="M64 24L98 38V63C98 84 83.5 100.5 64 107C44.5 100.5 30 84 30 63V38L64 24Z" fill="#FFFFFF" fill-opacity="0.95" />
+          <path d="M68 42L50 67H63L60 88L78 63H65L68 42Z" fill="#4F46E5" />
+        </svg>
+        <div>
+          <h1 class="title">Brainrot Tax</h1>
+          <p class="subtitle">Daily Doomscroll Ledger</p>
+        </div>
+      </div>
+      <span class="date-badge" id="today-date">Today</span>
+    </header>
+
+    <section class="stats-grid" aria-label="Today's statistics">
+      <div class="stat-card stat-brainrot">
+        <span class="stat-label">Brainrot Minutes</span>
+        <span class="stat-value" id="stat-minutes">0.0m</span>
+        <span class="stat-sub">Active on tracked sites</span>
+      </div>
+      <div class="stat-card stat-solved">
+        <span class="stat-label">Questions Solved</span>
+        <span class="stat-value" id="stat-solved">0</span>
+        <span class="stat-sub">CS tax paid today</span>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="Tracked sites">
+      <div class="panel-header">
+        <h2 class="panel-title">Gatekept Sites</h2>
+        <span class="panel-hint">60s grace &bull; 10m pass</span>
+      </div>
+      <div class="site-list" id="site-list">
+        <!-- Populated by popup.js -->
+      </div>
+    </section>
+
+    <section class="panel" aria-label="Gemini API key settings">
+      <div class="panel-header">
+        <h2 class="panel-title">Gemini API Key (Mode B)</h2>
+        <span class="key-status" id="key-status">Not set</span>
+      </div>
+      <div class="key-row">
+        <div class="input-wrap">
+          <input
+            type="password"
+            id="api-key-input"
+            class="key-input"
+            placeholder="AIzaSy..."
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button
+            type="button"
+            id="toggle-key-vis"
+            class="icon-btn"
+            title="Show or hide API key"
+            aria-label="Show or hide API key"
+          >
+            Show
+          </button>
+        </div>
+        <button type="button" id="save-key-btn" class="save-btn">Save</button>
+      </div>
+      <p class="key-note" id="key-feedback">
+        Stored locally in <code>chrome.storage.local</code>. Optional for Mode B.
+      </p>
+    </section>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
