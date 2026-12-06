@@ -8,7 +8,7 @@ const TRACKED_SITES = [
 ];
 
 const UNLOCK_DURATION_MS = 10 * 60 * 1000; // 10 minutes
-const GEMINI_MODEL = "gemini-2.5-flash";
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 let storageQueue = Promise.resolve();
 

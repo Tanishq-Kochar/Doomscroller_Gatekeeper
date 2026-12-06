@@ -951,6 +951,17 @@
 
     overlayHost = document.createElement("div");
     overlayHost.setAttribute("data-brainrot-tax", "gatekeeper");
+    // Prevent key events typed inside our Shadow DOM from bubbling to host-page
+    // shortcut handlers (e.g., YouTube Space/k/j/l/f/m) which see the retargeted <div>.
+    const stopBubble = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+      }
+      e.stopPropagation();
+    };
+    overlayHost.addEventListener("keydown", stopBubble);
+    overlayHost.addEventListener("keyup", stopBubble);
+    overlayHost.addEventListener("keypress", stopBubble);
     shadowRoot = overlayHost.attachShadow({ mode: "closed" });
     document.documentElement.appendChild(overlayHost);
 
