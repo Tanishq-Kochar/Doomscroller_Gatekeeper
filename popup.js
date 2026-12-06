@@ -81,7 +81,8 @@ async function loadState() {
     "inspectAttempts",
     "geminiApiKey",
     "studyDeck",
-    "studyDeckMeta"
+    "studyDeckMeta",
+    "breakState"
   ]);
 
   const enabledSites = {};
@@ -108,29 +109,39 @@ async function loadState() {
 
   const stats = isToday
     ? {
-        date: today,
-        brainrotSeconds: Number(stored.stats.brainrotSeconds || 0),
-        questionsSolved: Number(stored.stats.questionsSolved || 0),
-        inspectAttempts,
-        dailyUnlocks
-      }
+      date: today,
+      brainrotSeconds: Number(stored.stats.brainrotSeconds || 0),
+      questionsSolved: Number(stored.stats.questionsSolved || 0),
+      inspectAttempts,
+      dailyUnlocks
+    }
     : {
-        date: today,
-        brainrotSeconds: 0,
-        questionsSolved: 0,
-        inspectAttempts: 0,
-        dailyUnlocks: defaultDailyUnlocks
-      };
+      date: today,
+      brainrotSeconds: 0,
+      questionsSolved: 0,
+      inspectAttempts: 0,
+      dailyUnlocks: defaultDailyUnlocks
+    };
 
   const geminiApiKey = typeof stored.geminiApiKey === "string" ? stored.geminiApiKey : "";
   const studyDeck = Array.isArray(stored.studyDeck) ? stored.studyDeck : [];
   const studyDeckMeta =
     stored.studyDeckMeta && typeof stored.studyDeckMeta === "object"
       ? {
-          sourceName: String(stored.studyDeckMeta.sourceName || ""),
-          updatedAt: Number(stored.studyDeckMeta.updatedAt || 0)
-        }
+        sourceName: String(stored.studyDeckMeta.sourceName || ""),
+        updatedAt: Number(stored.studyDeckMeta.updatedAt || 0)
+      }
       : { sourceName: "", updatedAt: 0 };
+
+  const rawBreak = stored.breakState && typeof stored.breakState === "object" ? stored.breakState : {};
+  const isBreakToday = rawBreak.lastBreakDate === today;
+  const breakState = {
+    activeBreakUntil: Number(rawBreak.activeBreakUntil) || null,
+    cooldownUntil: Number(rawBreak.cooldownUntil) || null,
+    rejectLockoutUntil: Number(rawBreak.rejectLockoutUntil) || null,
+    breaksUsedToday: isBreakToday ? Math.max(0, Number(rawBreak.breaksUsedToday || 0)) : 0,
+    lastBreakDate: today
+  };
 
   cachedState = {
     enabledSites,
@@ -138,7 +149,8 @@ async function loadState() {
     stats,
     geminiApiKey,
     studyDeck,
-    studyDeckMeta
+    studyDeckMeta,
+    breakState
   };
   return cachedState;
 }
@@ -226,8 +238,168 @@ function renderSites(enabledSites, unlockUntil) {
   }
 }
 
+function renderBreakStatus(breakState) {
+  const barEl = document.getElementById("break-status-bar");
+  const labelEl = document.getElementById("break-status-label");
+  const detailEl = document.getElementById("break-status-detail");
+  const openBtn = document.getElementById("open-break-btn");
+  if (!barEl || !labelEl || !detailEl) return;
+
+  const now = Date.now();
+  const bs = breakState || {};
+  const used = Math.max(0, Number(bs.breaksUsedToday || 0));
+  const left = Math.max(0, 2 - used);
+
+  barEl.classList.remove("active-break", "cooldown", "exhausted");
+
+  if (bs.activeBreakUntil && bs.activeBreakUntil > now) {
+    barEl.classList.add("active-break");
+    labelEl.textContent = "Active Break";
+    detailEl.textContent = formatRemaining(bs.activeBreakUntil - now);
+    if (openBtn) {
+      openBtn.disabled = true;
+      openBtn.textContent = "On Break";
+    }
+  } else if (bs.cooldownUntil && bs.cooldownUntil > now) {
+    barEl.classList.add("cooldown");
+    labelEl.textContent = "Cooldown";
+    detailEl.textContent = formatRemaining(bs.cooldownUntil - now);
+    if (openBtn) {
+      openBtn.disabled = true;
+      openBtn.textContent = "Cooldown";
+    }
+  } else if (bs.rejectLockoutUntil && bs.rejectLockoutUntil > now) {
+    barEl.classList.add("exhausted");
+    labelEl.textContent = "Break Locked";
+    detailEl.textContent = `Retry in ${formatRemaining(bs.rejectLockoutUntil - now)}`;
+    if (openBtn) {
+      openBtn.disabled = true;
+      openBtn.textContent = "Locked";
+    }
+  } else if (left <= 0) {
+    barEl.classList.add("exhausted");
+    labelEl.textContent = "Breaks Available: 0/2";
+    detailEl.textContent = "Daily limit reached";
+    if (openBtn) {
+      openBtn.disabled = true;
+      openBtn.textContent = "0/2 Left";
+    }
+  } else {
+    labelEl.textContent = `Breaks Available: ${left}/2`;
+    detailEl.textContent = "5–25 min AI breaks";
+    if (openBtn) {
+      openBtn.disabled = false;
+      openBtn.textContent = "Request Break";
+    }
+  }
+}
+
+function setPopupBreakFeedback(message, type) {
+  const el = document.getElementById("popup-break-feedback");
+  if (!el) return;
+  if (!message) {
+    el.hidden = true;
+    el.textContent = "";
+    el.className = "deck-feedback";
+    return;
+  }
+  el.hidden = false;
+  el.textContent = message;
+  el.className = `deck-feedback ${type || ""}`.trim();
+}
+
+async function openBreakModal() {
+  const state = await loadState();
+  const used = Math.max(0, Number(state.breakState?.breaksUsedToday || 0));
+  const left = Math.max(0, 2 - used);
+  const subEl = document.getElementById("break-modal-sub");
+  if (subEl) {
+    subEl.textContent = `Breaks left today: ${left}/2 • Hard-clamped 5–25 min`;
+  }
+  setPopupBreakFeedback("", "");
+  document.getElementById("break-modal").hidden = false;
+  document.getElementById("popup-break-reason")?.focus();
+}
+
+function closeBreakModal() {
+  document.getElementById("break-modal").hidden = true;
+  setPopupBreakFeedback("", "");
+}
+
+async function handlePopupBreakSubmit() {
+  const reasonInput = document.getElementById("popup-break-reason");
+  const minutesInput = document.getElementById("popup-break-minutes");
+  const submitBtn = document.getElementById("popup-break-submit");
+  const spinner = document.getElementById("popup-break-spinner");
+  const submitText = document.getElementById("popup-break-submit-text");
+
+  const reason = reasonInput.value.trim();
+  const requestedMinutes = Number(minutesInput.value) || 15;
+
+  if (!reason) {
+    setPopupBreakFeedback("Enter a brief reason for your break first.", "error");
+    return;
+  }
+
+  submitBtn.disabled = true;
+  spinner.hidden = false;
+  submitText.textContent = "Negotiating with Gemini...";
+  setPopupBreakFeedback("", "");
+
+  try {
+    const res = await new Promise((resolve) => {
+      chrome.runtime.sendMessage(
+        {
+          type: "NEGOTIATE_BREAK",
+          site: "all distracting sites",
+          reason,
+          requestedMinutes
+        },
+        (response) => {
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, error: chrome.runtime.lastError.message });
+          } else {
+            resolve(response || { ok: false, error: "No response from background worker." });
+          }
+        }
+      );
+    });
+
+    if (!res || !res.ok) {
+      setPopupBreakFeedback(res?.error || "Break request failed.", "error");
+      const refreshed = await loadState();
+      renderBreakStatus(refreshed.breakState);
+      return;
+    }
+
+    const refreshed = await loadState();
+    renderBreakStatus(refreshed.breakState);
+
+    if (res.approved) {
+      reasonInput.value = "";
+      setPopupBreakFeedback(
+        `Approved (${res.grantedMinutes} min): ${res.verdict}`,
+        "success"
+      );
+      setTimeout(() => {
+        closeBreakModal();
+      }, 1800);
+    } else {
+      setPopupBreakFeedback(
+        `Denied (locked 5m): ${res.verdict}`,
+        "error"
+      );
+    }
+  } finally {
+    submitBtn.disabled = false;
+    spinner.hidden = true;
+    submitText.textContent = "Negotiate Break with Gemini";
+  }
+}
+
 function updateSiteCountdowns() {
   if (!cachedState) return;
+  renderBreakStatus(cachedState.breakState);
   const now = Date.now();
   for (const site of SITES) {
     const statusEl = document.querySelector(`[data-site-status="${site.key}"]`);
@@ -1204,6 +1376,7 @@ function handleDownloadReceipt() {
 async function init() {
   const state = await loadState();
   renderStats(state.stats);
+  renderBreakStatus(state.breakState);
   renderSites(state.enabledSites, state.unlockUntil);
   renderStudyDeck(state.studyDeck, state.studyDeckMeta);
 
@@ -1213,6 +1386,16 @@ async function init() {
   });
   document.getElementById("tab-btn-deck").addEventListener("click", () => {
     switchTab("deck");
+  });
+
+  // AI Break Negotiator modal controls (Tab 1)
+  document.getElementById("open-break-btn").addEventListener("click", openBreakModal);
+  document.getElementById("break-close-btn").addEventListener("click", closeBreakModal);
+  document.getElementById("popup-break-submit").addEventListener("click", handlePopupBreakSubmit);
+  document.getElementById("break-modal").addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) {
+      closeBreakModal();
+    }
   });
 
   // Receipt of Shame controls (Tab 1)
@@ -1226,8 +1409,12 @@ async function init() {
     }
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !document.getElementById("receipt-modal").hidden) {
-      closeShameReceipt();
+    if (e.key === "Escape") {
+      if (!document.getElementById("receipt-modal").hidden) {
+        closeShameReceipt();
+      } else if (!document.getElementById("break-modal").hidden) {
+        closeBreakModal();
+      }
     }
   });
 
@@ -1314,6 +1501,7 @@ async function init() {
     if (area !== "local") return;
     const updated = await loadState();
     renderStats(updated.stats);
+    renderBreakStatus(updated.breakState);
     renderSites(updated.enabledSites, updated.unlockUntil);
     renderApiKeyStatus(updated.geminiApiKey);
     renderStudyDeck(updated.studyDeck, updated.studyDeckMeta);

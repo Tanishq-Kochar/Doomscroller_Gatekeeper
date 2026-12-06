@@ -81,6 +81,19 @@
         </button>
       </div>
 
+      <div class="break-status-bar" id="break-status-bar" aria-label="AI Break Negotiator status">
+        <div class="break-status-left">
+          <span class="break-status-dot" id="break-status-dot" aria-hidden="true"></span>
+          <div class="break-status-copy">
+            <span class="break-status-label" id="break-status-label">Breaks Available: 2/2</span>
+            <span class="break-status-detail" id="break-status-detail">5–25 min AI breaks</span>
+          </div>
+        </div>
+        <button type="button" id="open-break-btn" class="break-trigger-btn">
+          Request Break
+        </button>
+      </div>
+
       <section class="panel" aria-label="Tracked sites">
         <div class="panel-header">
           <h2 class="panel-title">Gatekept Sites</h2>
@@ -223,6 +236,49 @@
         </div>
 
         <div class="deck-feedback" id="receipt-feedback" role="status" aria-live="polite" hidden></div>
+      </div>
+    </div>
+
+    <!-- AI BREAK NEGOTIATOR MODAL -->
+    <div id="break-modal" class="receipt-modal" role="dialog" aria-modal="true" aria-labelledby="break-modal-title" hidden>
+      <div class="receipt-drawer break-drawer">
+        <div class="receipt-drawer-header">
+          <div>
+            <h2 class="receipt-drawer-title" id="break-modal-title">AI Break Negotiator</h2>
+            <p class="receipt-drawer-sub" id="break-modal-sub">Breaks left today: 2/2 &bull; 5–25 min</p>
+          </div>
+          <button type="button" id="break-close-btn" class="ghost-btn">Close</button>
+        </div>
+
+        <div class="notes-group">
+          <label class="notes-label" for="popup-break-reason">Why do you need a break right now?</label>
+          <textarea
+            id="popup-break-reason"
+            class="notes-textarea"
+            rows="3"
+            maxlength="300"
+            placeholder="Example: Just finished 90 min of OS assignment debugging and taking a 15-min lunch break..."
+          ></textarea>
+        </div>
+
+        <div class="popup-break-mins-row">
+          <label class="notes-label" for="popup-break-minutes">Desired minutes (5–30)</label>
+          <input
+            type="number"
+            id="popup-break-minutes"
+            class="popup-break-mins-input"
+            min="5"
+            max="30"
+            value="15"
+          />
+        </div>
+
+        <button type="button" id="popup-break-submit" class="primary-btn">
+          <span class="btn-spinner" id="popup-break-spinner" hidden aria-hidden="true"></span>
+          <span id="popup-break-submit-text">Negotiate Break with Gemini</span>
+        </button>
+
+        <div class="deck-feedback" id="popup-break-feedback" role="status" aria-live="polite" hidden></div>
       </div>
     </div>
   </div>

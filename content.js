@@ -240,6 +240,20 @@
   let inspectAttemptsCount = 0;
   let tamperBannerText = "";
 
+  // AI Break Negotiator state
+  const MAX_BREAKS_PER_DAY = 2;
+  let breakState = {
+    activeBreakUntil: null,
+    cooldownUntil: null,
+    rejectLockoutUntil: null,
+    breaksUsedToday: 0,
+    lastBreakDate: ""
+  };
+  let wasOnBreak = false;
+  let breakPillEl = null;
+  let breakVerdictBanner = "";
+  let overlayReason = "gatekeeper"; // "gatekeeper" | "break_ended"
+
   // Overlay state
   let isOverlayOpen = false;
   let isUnlockingInThisTab = false;
@@ -248,7 +262,7 @@
   let overlayMountedAt = 0;
   let autoUnlockTimer = null;
   let overlayEl = null;
-  let activeMode = "quiz"; // "quiz" | "excuse"
+  let activeMode = "quiz"; // "quiz" | "excuse" | "break"
   let excuseRejectedThisCycle = false;
   let roastBannerText = "";
   let usedQuestionKeys = new Set();
@@ -282,6 +296,100 @@
     }
     if (typeof res.inspectAttempts === "number" && res.inspectAttempts >= 0) {
       inspectAttemptsCount = res.inspectAttempts;
+    }
+    if (res.breakState && typeof res.breakState === "object") {
+      breakState = {
+        activeBreakUntil: res.breakState.activeBreakUntil || null,
+        cooldownUntil: res.breakState.cooldownUntil || null,
+        rejectLockoutUntil: res.breakState.rejectLockoutUntil || null,
+        breaksUsedToday: Number(res.breakState.breaksUsedToday || 0),
+        lastBreakDate: String(res.breakState.lastBreakDate || "")
+      };
+    }
+  }
+
+  function formatMmSs(ms) {
+    const totalSec = Math.max(0, Math.ceil(ms / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function isBreakActive(now = Date.now()) {
+    return Boolean(breakState.activeBreakUntil && breakState.activeBreakUntil > now);
+  }
+
+  function isBreakCooldown(now = Date.now()) {
+    return Boolean(breakState.cooldownUntil && breakState.cooldownUntil > now);
+  }
+
+  function isBreakRejectLocked(now = Date.now()) {
+    return Boolean(breakState.rejectLockoutUntil && breakState.rejectLockoutUntil > now);
+  }
+
+  function removeBreakPill() {
+    if (breakPillEl && breakPillEl.parentNode) {
+      breakPillEl.parentNode.removeChild(breakPillEl);
+    }
+    breakPillEl = null;
+  }
+
+  function updateBreakPill() {
+    const now = Date.now();
+    if (!siteEnabled || isOverlayOpen || !isBreakActive(now)) {
+      removeBreakPill();
+      return;
+    }
+    const remaining = formatMmSs(breakState.activeBreakUntil - now);
+    if (!breakPillEl || !document.documentElement.contains(breakPillEl)) {
+      removeBreakPill();
+      breakPillEl = document.createElement("div");
+      breakPillEl.id = "brainrot-tax-break-pill";
+      breakPillEl.setAttribute("role", "status");
+      breakPillEl.innerHTML = `<span class="bt-break-dot"></span><span id="bt-break-pill-text">Break: ${remaining} left</span>`;
+      document.documentElement.appendChild(breakPillEl);
+    } else {
+      const textEl = breakPillEl.querySelector("#bt-break-pill-text");
+      if (textEl) {
+        textEl.textContent = `Break: ${remaining} left`;
+      }
+    }
+  }
+
+  function updateOverlayBreakTimers() {
+    if (!isOverlayOpen || !overlayEl) return;
+    const now = Date.now();
+    if (overlayReason === "break_ended") {
+      if (!isBreakCooldown(now)) {
+        hideOverlay();
+        return;
+      }
+      const cdEl = overlayEl.querySelector("#bt-break-over-cooldown-text");
+      if (cdEl) {
+        cdEl.textContent = `Break Cooldown: ${formatMmSs(breakState.cooldownUntil - now)} left`;
+      }
+      return;
+    }
+    const rejectLocked = isBreakRejectLocked(now);
+    const tabBreak = overlayEl.querySelector("#bt-tab-break");
+    if (tabBreak) {
+      tabBreak.disabled = rejectLocked;
+      tabBreak.textContent = rejectLocked
+        ? `Break (${formatMmSs(breakState.rejectLockoutUntil - now)})`
+        : "Request Break";
+    }
+    if (activeMode === "break") {
+      const cooldownEl = overlayEl.querySelector("#bt-break-live-timer");
+      if (cooldownEl) {
+        if (isBreakCooldown(now)) {
+          cooldownEl.textContent = `Cooldown: ${formatMmSs(breakState.cooldownUntil - now)} left`;
+        } else if (rejectLocked) {
+          cooldownEl.textContent = `Locked: ${formatMmSs(breakState.rejectLockoutUntil - now)} left`;
+        } else {
+          // Cooldown or lockout just finished — re-render form
+          renderOverlay();
+        }
+      }
     }
   }
 
@@ -494,6 +602,54 @@
   function renderOverlay() {
     if (!overlayEl) return;
 
+    if (overlayReason === "break_ended") {
+      const now = Date.now();
+      const cooldownText = isBreakCooldown(now)
+        ? `Break Cooldown: ${formatMmSs(breakState.cooldownUntil - now)} left`
+        : "45-minute break cooldown active";
+      const tamperBannerHtml = tamperBannerText
+        ? `<div class="bt-tamper-banner" id="bt-tamper-banner">
+             <strong>Anti-Tamper Alert</strong>
+             <span id="bt-tamper-banner-text">${escapeHtml(tamperBannerText)}</span>
+           </div>`
+        : "";
+
+      overlayEl.innerHTML = `
+        <div class="bt-card bt-break-over-card" id="bt-card" role="dialog" aria-modal="true" aria-label="Break Ended">
+          <div class="bt-break-over-icon" aria-hidden="true">&#9200;</div>
+          <span class="bt-break-over-kicker">Time's Up</span>
+          <h1 class="bt-break-over-title">Break's Over</h1>
+          <p class="bt-break-over-desc">
+            Your scheduled break on <b>${escapeHtml(CURRENT_SITE)}</b> has ended.<br/>
+            No extensions or overrides are allowed. Time to lock back in.
+          </p>
+          ${tamperBannerHtml}
+          <div class="bt-break-over-cooldown">
+            <span id="bt-break-over-cooldown-text">${escapeHtml(cooldownText)}</span>
+          </div>
+          <div class="bt-break-over-actions">
+            <button id="bt-close-tab-btn" class="bt-btn bt-btn-close-tab" type="button">
+              Close This Tab &amp; Get Back to Work
+            </button>
+          </div>
+          <p class="bt-break-over-footnote">
+            Brainrot Tax &bull; Hard Break Limit Enforced
+          </p>
+        </div>
+      `;
+
+      const closeBtn = overlayEl.querySelector("#bt-close-tab-btn");
+      if (closeBtn) {
+        closeBtn.addEventListener("click", async () => {
+          const res = await safeSendMessage({ type: "CLOSE_CURRENT_TAB" });
+          if (!res || !res.ok) {
+            window.location.replace("about:blank");
+          }
+        });
+      }
+      return;
+    }
+
     const totalRequired = getTotalRequiredQuestions();
     const streakPct = Math.min(100, Math.round((currentStreak / Math.max(1, totalRequired)) * 100));
 
@@ -562,7 +718,7 @@
         <div class="bt-options">${optionsHtml}</div>
         <div id="bt-quiz-feedback"></div>
       `;
-    } else {
+    } else if (activeMode === "excuse") {
       // Mode B: AI Excuse Judge
       if (!hasApiKey) {
         bodyHtml = `
@@ -599,9 +755,141 @@
           </div>
         `;
       }
+    } else {
+      // Request Break tab (AI Break Negotiator)
+      const now = Date.now();
+      const breaksLeft = Math.max(0, MAX_BREAKS_PER_DAY - Number(breakState.breaksUsedToday || 0));
+      const inCooldown = isBreakCooldown(now);
+      const inRejectLockout = isBreakRejectLocked(now);
+
+      let statusPillHtml = "";
+      if (inCooldown) {
+        statusPillHtml = `<span class="bt-break-pill-status cooldown" id="bt-break-live-timer">Cooldown: ${formatMmSs(breakState.cooldownUntil - now)} left</span>`;
+      } else if (inRejectLockout) {
+        statusPillHtml = `<span class="bt-break-pill-status exhausted" id="bt-break-live-timer">Locked: ${formatMmSs(breakState.rejectLockoutUntil - now)} left</span>`;
+      } else if (breaksLeft <= 0) {
+        statusPillHtml = `<span class="bt-break-pill-status exhausted">Breaks left today: 0/${MAX_BREAKS_PER_DAY}</span>`;
+      } else {
+        statusPillHtml = `<span class="bt-break-pill-status">Breaks left today: ${breaksLeft}/${MAX_BREAKS_PER_DAY}</span>`;
+      }
+
+      const breakVerdictHtml = breakVerdictBanner
+        ? `<div class="bt-roast-banner">
+             <strong>Productivity Coach — Denied</strong>
+             ${escapeHtml(breakVerdictBanner)}
+           </div>`
+        : "";
+
+      if (!hasApiKey) {
+        bodyHtml = `
+          <div class="bt-break-header">
+            <span class="bt-cat-badge">AI Break Negotiator</span>
+            ${statusPillHtml}
+          </div>
+          <div class="bt-feedback info">
+            <strong>Gemini API Key Not Set</strong><br/>
+            Add your Gemini API key in the <b>Brainrot Tax</b> popup (Dashboard tab) to negotiate timed breaks.
+          </div>
+          <div class="bt-actions">
+            <button id="bt-switch-quiz" class="bt-btn bt-btn-primary" type="button">
+              Switch to Mode A: Quiz
+            </button>
+          </div>
+        `;
+      } else if (inCooldown) {
+        bodyHtml = `
+          <div class="bt-break-header">
+            <span class="bt-cat-badge">AI Break Negotiator</span>
+            ${statusPillHtml}
+          </div>
+          <div class="bt-feedback info">
+            <strong>Break Cooldown Active</strong><br/>
+            You must wait 45 minutes after your last break before negotiating another one. Solve Mode A if you need a quick pass.
+          </div>
+          <div class="bt-actions">
+            <button id="bt-switch-quiz" class="bt-btn bt-btn-primary" type="button">
+              Switch to Mode A: Quiz
+            </button>
+          </div>
+        `;
+      } else if (breaksLeft <= 0) {
+        bodyHtml = `
+          <div class="bt-break-header">
+            <span class="bt-cat-badge">AI Break Negotiator</span>
+            ${statusPillHtml}
+          </div>
+          <div class="bt-feedback error">
+            <strong>Daily Limit Reached (2/2)</strong><br/>
+            You've used both AI-negotiated breaks for today. Resets automatically tomorrow.
+          </div>
+          <div class="bt-actions">
+            <button id="bt-switch-quiz" class="bt-btn bt-btn-primary" type="button">
+              Switch to Mode A: Quiz
+            </button>
+          </div>
+        `;
+      } else if (inRejectLockout) {
+        bodyHtml = `
+          <div class="bt-break-header">
+            <span class="bt-cat-badge">AI Break Negotiator</span>
+            ${statusPillHtml}
+          </div>
+          ${breakVerdictHtml}
+          <div class="bt-feedback error">
+            <strong>Break Tab Locked (5 min)</strong><br/>
+            Your last break request was rejected. Wait for the timer or pay the tax in Mode A.
+          </div>
+          <div class="bt-actions">
+            <button id="bt-switch-quiz" class="bt-btn bt-btn-primary" type="button">
+              Switch to Mode A: Quiz
+            </button>
+          </div>
+        `;
+      } else {
+        bodyHtml = `
+          <div class="bt-break-header">
+            <span class="bt-cat-badge">AI Break Negotiator</span>
+            ${statusPillHtml}
+          </div>
+          ${breakVerdictHtml}
+          <p class="bt-prompt">
+            Negotiate a guilt-free timed break with your strict productivity coach. High brainrot or 0 solved questions will shrink your allowance.
+          </p>
+          <textarea
+            id="bt-break-reason"
+            class="bt-textarea"
+            maxlength="300"
+            placeholder="Example: Just finished 90 minutes of OS assignment debugging and grabbing lunch for 15 minutes..."
+          ></textarea>
+          <div class="bt-break-minutes-row">
+            <label class="bt-break-minutes-label" for="bt-break-minutes">
+              Desired Break (minutes)
+              <span class="bt-break-minutes-sub">Hard-clamped to 5–25 min • 45m cooldown after</span>
+            </label>
+            <input
+              id="bt-break-minutes"
+              class="bt-number-input"
+              type="number"
+              min="5"
+              max="30"
+              value="15"
+            />
+          </div>
+          <div id="bt-break-feedback"></div>
+          <div class="bt-actions">
+            <button id="bt-submit-break" class="bt-btn bt-btn-primary" type="button">
+              Negotiate Break
+            </button>
+          </div>
+        `;
+      }
     }
 
-    const modeALabel = customStudyDeck.length > 0 ? "Mode A: Study Quiz" : "Mode A: CS Quiz";
+    const modeALabel = customStudyDeck.length > 0 ? "Mode A: Study" : "Mode A: Quiz";
+    const breakTabLocked = isBreakRejectLocked();
+    const breakTabLabel = breakTabLocked
+      ? `Break (${formatMmSs(breakState.rejectLockoutUntil - Date.now())})`
+      : "Request Break";
 
     overlayEl.innerHTML = `
       <div class="bt-card" id="bt-card" role="dialog" aria-modal="true" aria-label="Brainrot Tax Gatekeeper">
@@ -645,7 +933,16 @@
             ${excuseRejectedThisCycle ? "disabled" : ""}
             title="${excuseRejectedThisCycle ? "Excuse rejected — solve the quiz!" : "Plead your case to Gemini"}"
           >
-            Mode B: AI Judge${excuseRejectedThisCycle ? " (Locked)" : ""}
+            Mode B: Judge${excuseRejectedThisCycle ? " (Locked)" : ""}
+          </button>
+          <button
+            id="bt-tab-break"
+            class="bt-tab ${activeMode === "break" ? "active" : ""}"
+            type="button"
+            ${breakTabLocked ? "disabled" : ""}
+            title="${breakTabLocked ? "Break request locked for 5 minutes after rejection" : "Negotiate a timed break with Gemini"}"
+          >
+            ${breakTabLabel}
           </button>
         </div>
 
@@ -673,6 +970,7 @@
 
     const tabQuiz = overlayEl.querySelector("#bt-tab-quiz");
     const tabExcuse = overlayEl.querySelector("#bt-tab-excuse");
+    const tabBreak = overlayEl.querySelector("#bt-tab-break");
 
     if (tabQuiz) {
       tabQuiz.addEventListener("click", () => {
@@ -687,6 +985,14 @@
       tabExcuse.addEventListener("click", () => {
         if (excuseRejectedThisCycle || activeMode === "excuse" || isUnlockingInThisTab) return;
         activeMode = "excuse";
+        renderOverlay();
+      });
+    }
+
+    if (tabBreak) {
+      tabBreak.addEventListener("click", () => {
+        if (isBreakRejectLocked() || activeMode === "break" || isUnlockingInThisTab) return;
+        activeMode = "break";
         renderOverlay();
       });
     }
@@ -801,7 +1107,7 @@
           }
         });
       });
-    } else {
+    } else if (activeMode === "excuse") {
       const switchBtn = overlayEl.querySelector("#bt-switch-quiz");
       if (switchBtn) {
         switchBtn.addEventListener("click", () => {
@@ -899,6 +1205,121 @@
             excuseRejectedThisCycle = true;
             roastBannerText = res.verdict || "Weak excuse. Back to the quiz with you.";
             activeMode = "quiz";
+            currentQuestion = pickNextQuestion();
+            quizLocked = false;
+            renderOverlay();
+            triggerShake();
+          }
+        });
+      }
+    } else {
+      // Request Break tab events
+      const switchBtn = overlayEl.querySelector("#bt-switch-quiz");
+      if (switchBtn) {
+        switchBtn.addEventListener("click", () => {
+          activeMode = "quiz";
+          quizLocked = false;
+          renderOverlay();
+        });
+      }
+
+      const reasonInput = overlayEl.querySelector("#bt-break-reason");
+      const minutesInput = overlayEl.querySelector("#bt-break-minutes");
+      const submitBtn = overlayEl.querySelector("#bt-submit-break");
+      const feedbackEl = overlayEl.querySelector("#bt-break-feedback");
+
+      if (reasonInput) {
+        reasonInput.addEventListener("keydown", (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && submitBtn && !submitBtn.disabled) {
+            e.preventDefault();
+            submitBtn.click();
+          }
+        });
+        reasonInput.focus();
+      }
+
+      if (submitBtn && reasonInput && minutesInput && feedbackEl) {
+        submitBtn.addEventListener("click", async () => {
+          if (isUnlockingInThisTab) {
+            hideOverlay();
+            return;
+          }
+          const reason = reasonInput.value.trim();
+          const requestedMinutes = Number(minutesInput.value) || 15;
+          if (!reason) {
+            triggerShake();
+            feedbackEl.innerHTML = `
+              <div class="bt-feedback error">
+                Give your productivity coach an actual reason for this break.
+              </div>
+            `;
+            return;
+          }
+
+          submitBtn.disabled = true;
+          reasonInput.disabled = true;
+          minutesInput.disabled = true;
+          submitBtn.innerHTML = `<span class="bt-spinner"></span> Negotiating break...`;
+          feedbackEl.innerHTML = "";
+
+          const res = await safeSendMessage({
+            type: "NEGOTIATE_BREAK",
+            site: CURRENT_SITE,
+            reason,
+            requestedMinutes
+          });
+
+          if (!res || !res.ok) {
+            if (res?.breakState) {
+              breakState = res.breakState;
+            }
+            if (res?.noKey) {
+              hasApiKey = false;
+              renderOverlay();
+              return;
+            }
+            if (res?.inCooldown || res?.limitReached || res?.inRejectLockout) {
+              renderOverlay();
+              return;
+            }
+            submitBtn.disabled = false;
+            reasonInput.disabled = false;
+            minutesInput.disabled = false;
+            submitBtn.textContent = "Negotiate Break";
+            feedbackEl.innerHTML = `
+              <div class="bt-feedback error">
+                <strong>Gemini API Error:</strong> ${escapeHtml(res?.error || "Request failed.")}
+              </div>
+            `;
+            return;
+          }
+
+          if (res.breakState) {
+            breakState = res.breakState;
+          }
+
+          if (res.approved) {
+            isUnlockingInThisTab = true;
+            wasOnBreak = true;
+            breakVerdictBanner = "";
+            feedbackEl.innerHTML = `
+              <div class="bt-feedback success">
+                <strong>Break Approved (${res.grantedMinutes} min):</strong><br/>
+                ${escapeHtml(res.verdict)}
+                <span class="bt-unlock-note">Starting ${res.grantedMinutes}-minute break timer...</span>
+              </div>
+            `;
+            submitBtn.classList.remove("bt-btn-primary");
+            submitBtn.classList.add("bt-btn-success");
+            submitBtn.disabled = false;
+            submitBtn.textContent = `Start Break (${res.grantedMinutes}m) →`;
+
+            scheduleUnlockDismiss(2000);
+          } else {
+            // Rejected: show sarcastic verdict and disable Request Break tab for 5 minutes
+            breakVerdictBanner = res.verdict || "Break denied. Back to work.";
+            activeMode = "quiz";
+            roastBannerText = res.verdict || "Break denied. Request Break locked for 5 minutes.";
             currentQuestion = pickNextQuestion();
             quizLocked = false;
             renderOverlay();
@@ -1055,9 +1476,10 @@
     });
   }
 
-  function showOverlay() {
+  function showOverlay(options = {}) {
     if (isOverlayOpen || !siteEnabled) return;
     isOverlayOpen = true;
+    overlayReason = options.reason === "break_ended" ? "break_ended" : "gatekeeper";
     isUnlockingInThisTab = false;
     excuseRejectedThisCycle = false;
     roastBannerText = "";
@@ -1069,6 +1491,7 @@
     currentQuestion = pickNextQuestion();
 
     flushActiveSeconds();
+    removeBreakPill();
     lockPage();
 
     isInternalUpdate = true;
@@ -1091,6 +1514,10 @@
     }).then((res) => {
       if (!res || !res.ok || !isOverlayOpen) return;
       applySiteState(res);
+      if (overlayReason === "break_ended") {
+        updateOverlayBreakTimers();
+        return;
+      }
       if (!quizLocked && !isUnlockingInThisTab) {
         isInternalUpdate = true;
         try {
@@ -1128,6 +1555,7 @@
 
     graceElapsedSeconds = 0;
     unlockPage();
+    updateBreakPill();
   }
 
   async function syncInitialState() {
@@ -1150,7 +1578,33 @@
 
     applySiteState(res);
     wasUnlocked = unlockUntil > Date.now();
+    wasOnBreak = isBreakActive();
+    updateBreakPill();
+    // Enforce hard "Break's Over" lock across refreshes & new tabs during cooldown
+    if (siteEnabled && isBreakCooldown()) {
+      showOverlay({ reason: "break_ended" });
+    }
   }
+
+  // Listen for instant BREAK_ENDED broadcast from background.js chrome.alarms
+  chrome.runtime.onMessage.addListener((message) => {
+    if (!message || message.type !== "BREAK_ENDED") return;
+    if (message.breakState) {
+      breakState = message.breakState;
+    } else {
+      breakState.activeBreakUntil = null;
+    }
+    wasOnBreak = false;
+    removeBreakPill();
+    if (siteEnabled) {
+      if (isOverlayOpen) {
+        overlayReason = "break_ended";
+        renderOverlay();
+      } else {
+        showOverlay({ reason: "break_ended" });
+      }
+    }
+  });
 
   // React live to storage changes (popup toggles, sibling-tab unlocks, API key, studyDeck)
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -1177,8 +1631,31 @@
 
     if (changes.geminiApiKey) {
       hasApiKey = Boolean(String(changes.geminiApiKey.newValue || "").trim());
-      if (isOverlayOpen && activeMode === "excuse" && !isUnlockingInThisTab) {
+      if (isOverlayOpen && (activeMode === "excuse" || activeMode === "break") && !isUnlockingInThisTab) {
         renderOverlay();
+      }
+    }
+
+    if (changes.breakState) {
+      const nextBreak = changes.breakState.newValue || {};
+      breakState = {
+        activeBreakUntil: nextBreak.activeBreakUntil || null,
+        cooldownUntil: nextBreak.cooldownUntil || null,
+        rejectLockoutUntil: nextBreak.rejectLockoutUntil || null,
+        breaksUsedToday: Number(nextBreak.breaksUsedToday || 0),
+        lastBreakDate: String(nextBreak.lastBreakDate || "")
+      };
+      if (isBreakActive()) {
+        wasOnBreak = true;
+        if (isOverlayOpen && !isUnlockingInThisTab) {
+          hideOverlay();
+        }
+        updateBreakPill();
+      } else {
+        removeBreakPill();
+        if (isOverlayOpen && !isUnlockingInThisTab) {
+          updateOverlayBreakTimers();
+        }
       }
     }
 
@@ -1211,26 +1688,63 @@
     flushActiveSeconds();
   });
 
-  // Main 1-second heartbeat for active time tracking + 60s gatekeeper timer
+  // Main 1-second heartbeat for active time tracking, break pill, and 60s gatekeeper timer
   syncInitialState().then(() => {
     setInterval(() => {
-      if (!siteEnabled) return;
+      const now = Date.now();
+
+      if (isOverlayOpen) {
+        updateOverlayBreakTimers();
+        return;
+      }
+
+      if (!siteEnabled) {
+        removeBreakPill();
+        return;
+      }
+
+      // Check active AI-negotiated break first (works across refreshes/new tabs)
+      if (isBreakActive(now)) {
+        wasOnBreak = true;
+        updateBreakPill();
+        if (document.visibilityState === "visible") {
+          pendingActiveSeconds += 1;
+          if (pendingActiveSeconds >= FLUSH_INTERVAL_SECONDS) {
+            flushActiveSeconds();
+          }
+        }
+        return;
+      }
+
+      if (wasOnBreak) {
+        // Break timer expired locally (fallback alongside chrome.alarms BREAK_ENDED)
+        wasOnBreak = false;
+        removeBreakPill();
+        showOverlay({ reason: "break_ended" });
+        return;
+      }
+
+      if (isBreakCooldown(now)) {
+        // Hard-lock persists for the entire post-break cooldown (no refresh bypass)
+        removeBreakPill();
+        showOverlay({ reason: "break_ended" });
+        return;
+      }
+
       if (document.visibilityState !== "visible") return;
-      if (isOverlayOpen) return;
 
       pendingActiveSeconds += 1;
       if (pendingActiveSeconds >= FLUSH_INTERVAL_SECONDS) {
         flushActiveSeconds();
       }
 
-      const now = Date.now();
       if (unlockUntil > now) {
         wasUnlocked = true;
         return;
       }
 
       if (wasUnlocked) {
-        // 10-minute unlock pass just expired -> lock immediately
+        // Unlock pass just expired -> lock immediately
         wasUnlocked = false;
         showOverlay();
         return;

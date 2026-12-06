@@ -12,6 +12,20 @@ const GEMINI_MODELS = [
   "gemini-3.5-flash-lite"
 ];
 
+const MAX_BREAKS_PER_DAY = 2;
+const MIN_BREAK_MINUTES = 5;
+const MAX_BREAK_MINUTES = 25;
+const BREAK_COOLDOWN_MS = 45 * 60 * 1000; // 45 minutes
+const BREAK_REJECT_LOCKOUT_MS = 5 * 60 * 1000; // 5 minutes
+const BREAK_ALARM_NAME = "brainrot_active_break_end";
+
+const DISTRACTING_URL_PATTERNS = [
+  "*://*.youtube.com/*",
+  "*://*.instagram.com/*",
+  "*://*.reddit.com/*",
+  "*://*.x.com/*"
+];
+
 let storageQueue = Promise.resolve();
 
 function getTodayKey() {
@@ -64,7 +78,72 @@ function getDefaultState() {
     studyDeckMeta: {
       sourceName: "",
       updatedAt: 0
+    },
+    breakState: {
+      activeBreakUntil: null,
+      cooldownUntil: null,
+      rejectLockoutUntil: null,
+      breaksUsedToday: 0,
+      lastBreakDate: getTodayKey()
     }
+  };
+}
+
+function normalizeBreakState(rawBreakState, today, now) {
+  const raw = rawBreakState && typeof rawBreakState === "object" ? rawBreakState : {};
+  let changed = !rawBreakState || typeof rawBreakState !== "object";
+
+  let lastBreakDate = typeof raw.lastBreakDate === "string" ? raw.lastBreakDate : today;
+  let breaksUsedToday = Math.max(0, Math.floor(Number(raw.breaksUsedToday) || 0));
+
+  if (lastBreakDate !== today) {
+    breaksUsedToday = 0;
+    lastBreakDate = today;
+    changed = true;
+  }
+
+  let activeBreakUntil =
+    typeof raw.activeBreakUntil === "number" && Number.isFinite(raw.activeBreakUntil)
+      ? raw.activeBreakUntil
+      : null;
+  let cooldownUntil =
+    typeof raw.cooldownUntil === "number" && Number.isFinite(raw.cooldownUntil)
+      ? raw.cooldownUntil
+      : null;
+  let rejectLockoutUntil =
+    typeof raw.rejectLockoutUntil === "number" && Number.isFinite(raw.rejectLockoutUntil)
+      ? raw.rejectLockoutUntil
+      : null;
+
+  // If an active break expired while the SW was asleep, transition cleanly to cooldown
+  if (activeBreakUntil !== null && activeBreakUntil <= now) {
+    const computedCooldown = activeBreakUntil + BREAK_COOLDOWN_MS;
+    if (computedCooldown > now) {
+      cooldownUntil = Math.max(cooldownUntil || 0, computedCooldown);
+    }
+    activeBreakUntil = null;
+    changed = true;
+  }
+
+  if (cooldownUntil !== null && cooldownUntil <= now) {
+    cooldownUntil = null;
+    changed = true;
+  }
+
+  if (rejectLockoutUntil !== null && rejectLockoutUntil <= now) {
+    rejectLockoutUntil = null;
+    changed = true;
+  }
+
+  return {
+    breakState: {
+      activeBreakUntil,
+      cooldownUntil,
+      rejectLockoutUntil,
+      breaksUsedToday,
+      lastBreakDate
+    },
+    changed
   };
 }
 
@@ -77,7 +156,8 @@ async function readState() {
     "unlockUntil",
     "geminiApiKey",
     "studyDeck",
-    "studyDeckMeta"
+    "studyDeckMeta",
+    "breakState"
   ]);
 
   const enabledSites = { ...defaults.enabledSites, ...(stored.enabledSites || {}) };
@@ -134,6 +214,12 @@ async function readState() {
       }
     : defaults.studyDeckMeta;
 
+  const { breakState, changed: breakStateChanged } = normalizeBreakState(
+    stored.breakState,
+    today,
+    Date.now()
+  );
+
   return {
     enabledSites,
     stats,
@@ -142,7 +228,9 @@ async function readState() {
     geminiApiKey,
     studyDeck,
     studyDeckMeta,
-    _statsReset: statsReset
+    breakState,
+    _statsReset: statsReset,
+    _breakStateChanged: breakStateChanged
   };
 }
 
@@ -150,6 +238,41 @@ function enqueueStorageOp(fn) {
   const next = storageQueue.then(fn, fn);
   storageQueue = next.catch(() => {});
   return next;
+}
+
+async function broadcastBreakEnded(breakState) {
+  try {
+    const tabs = await chrome.tabs.query({ url: DISTRACTING_URL_PATTERNS });
+    await Promise.allSettled(
+      tabs.map((tab) =>
+        tab.id !== undefined
+          ? chrome.tabs.sendMessage(tab.id, { type: "BREAK_ENDED", breakState })
+          : Promise.resolve()
+      )
+    );
+  } catch (_) {
+    // Ignore tab query/messaging errors
+  }
+}
+
+async function reconcileBreakAlarm() {
+  await enqueueStorageOp(async () => {
+    const state = await readState();
+    if (state._breakStateChanged || state._statsReset) {
+      await chrome.storage.local.set({
+        stats: state.stats,
+        inspectAttempts: state.stats.inspectAttempts,
+        breakState: state.breakState
+      });
+    }
+    if (state.breakState.activeBreakUntil && state.breakState.activeBreakUntil > Date.now()) {
+      await chrome.alarms.create(BREAK_ALARM_NAME, {
+        when: state.breakState.activeBreakUntil
+      });
+    } else {
+      await chrome.alarms.clear(BREAK_ALARM_NAME);
+    }
+  });
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -162,9 +285,29 @@ chrome.runtime.onInstalled.addListener(() => {
       unlockUntil: state.unlockUntil,
       geminiApiKey: state.geminiApiKey,
       studyDeck: state.studyDeck,
-      studyDeckMeta: state.studyDeckMeta
+      studyDeckMeta: state.studyDeckMeta,
+      breakState: state.breakState
     });
-  });
+  }).then(reconcileBreakAlarm);
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  reconcileBreakAlarm();
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (!alarm || alarm.name !== BREAK_ALARM_NAME) return;
+  enqueueStorageOp(async () => {
+    const state = await readState();
+    const now = Date.now();
+    // Always enforce the 45-minute cooldown when a break expires
+    state.breakState.activeBreakUntil = null;
+    state.breakState.cooldownUntil = now + BREAK_COOLDOWN_MS;
+    await chrome.storage.local.set({ breakState: state.breakState });
+    return state.breakState;
+  })
+    .then((updatedBreakState) => broadcastBreakEnded(updatedBreakState))
+    .catch(() => {});
 });
 
 async function callGeminiModel(model, apiKey, systemInstruction, userPrompt) {
@@ -241,6 +384,123 @@ async function callGeminiModel(model, apiKey, systemInstruction, userPrompt) {
   return { approved, verdict };
 }
 
+async function callGeminiBreakModel(model, apiKey, systemInstruction, userPrompt) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      system_instruction: {
+        parts: [{ text: systemInstruction }]
+      },
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: userPrompt }]
+        }
+      ],
+      generationConfig: {
+        temperature: 0.65,
+        maxOutputTokens: 512,
+        responseMimeType: "application/json"
+      }
+    })
+  });
+
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`;
+    try {
+      const errData = await response.json();
+      if (errData?.error?.message) {
+        detail = errData.error.message;
+      }
+    } catch (_) {}
+    const err = new Error(detail);
+    err.status = response.status;
+    throw err;
+  }
+
+  const data = await response.json();
+  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  if (!rawText.trim()) {
+    throw new Error("Empty response from Gemini API.");
+  }
+
+  const cleaned = rawText
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (_) {
+    const match = cleaned.match(/\{[\s\S]*\}/);
+    if (!match) {
+      throw new Error("Could not parse Gemini break decision.");
+    }
+    parsed = JSON.parse(match[0]);
+  }
+
+  const approved = Boolean(parsed.approved);
+  const rawGranted = Number(parsed.grantedMinutes);
+  const grantedMinutes = approved
+    ? Math.min(Math.max(Math.round(Number.isFinite(rawGranted) ? rawGranted : MIN_BREAK_MINUTES), MIN_BREAK_MINUTES), MAX_BREAK_MINUTES)
+    : 0;
+  const verdict =
+    typeof parsed.verdict === "string" && parsed.verdict.trim()
+      ? parsed.verdict.trim()
+      : approved
+        ? `Break granted for ${grantedMinutes} minutes. Don't waste it.`
+        : "Denied. Earn your break first, then try again in 5 minutes.";
+
+  return { approved, grantedMinutes, verdict };
+}
+
+async function callGeminiBreakNegotiator(apiKey, payload) {
+  const systemInstruction = [
+    "You are 'Brainrot Tax', a strict but fair productivity coach evaluating a user's request for a timed break on distracting sites.",
+    "Consider their reason, requested minutes, and today's stats (brainrotMinutes, questionsSolved, breaksUsedToday).",
+    "Rules:",
+    "1. Reject lazy, vague, or zero-effort excuses (e.g., 'bored', 'just because', 'idk', 'want to scroll').",
+    "2. If their reason is reasonable (e.g., finished a task, lunch/coffee break, decompressing after studying), you may approve—but grant FEWER minutes than requested if brainrotMinutes is already high (>= 20) or questionsSolved is 0.",
+    "3. grantedMinutes must be an integer between 5 and 25 when approved (and 0 when rejected).",
+    "4. Respond ONLY with valid JSON matching this exact schema: {\"approved\": boolean, \"grantedMinutes\": number, \"verdict\": string}.",
+    "5. Keep 'verdict' to 1-2 punchy, sarcastic-but-fair sentences (under 220 characters)."
+  ].join(" ");
+
+  const userPrompt = [
+    `Site: ${payload.site}`,
+    `Requested minutes: ${payload.requestedMinutes}`,
+    `User's reason: "${payload.reason}"`,
+    `Today's stats -> brainrotMinutes: ${payload.brainrotMinutes}, questionsSolved: ${payload.questionsSolved}, breaksUsedToday: ${payload.breaksUsedToday}/${MAX_BREAKS_PER_DAY}`
+  ].join("\n");
+
+  let lastError = null;
+  for (let i = 0; i < GEMINI_MODELS.length; i += 1) {
+    const model = GEMINI_MODELS[i];
+    try {
+      return await callGeminiBreakModel(model, apiKey, systemInstruction, userPrompt);
+    } catch (err) {
+      lastError = err;
+      const status = err && typeof err.status === "number" ? err.status : 0;
+      const detail = err && err.message ? err.message : "";
+      const isApiKeyError = /api[\s_-]*key/i.test(detail);
+      const canFallback =
+        (status === 404 || status === 400) &&
+        !isApiKeyError &&
+        i < GEMINI_MODELS.length - 1;
+      if (canFallback) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError || new Error("Gemini break negotiation failed.");
+}
+
 async function callGeminiExcuseJudge(apiKey, site, excuse, durationMinutes) {
   const passMinutes = Number(durationMinutes) || 10;
   const systemInstruction = [
@@ -285,10 +545,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === "GET_SITE_STATE") {
     enqueueStorageOp(async () => {
       const state = await readState();
-      if (state._statsReset) {
+      if (state._statsReset || state._breakStateChanged) {
         await chrome.storage.local.set({
           stats: state.stats,
-          inspectAttempts: state.stats.inspectAttempts
+          inspectAttempts: state.stats.inspectAttempts,
+          breakState: state.breakState
         });
       }
       const site = message.site;
@@ -304,7 +565,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         dailyUnlocks: unlocksSoFar,
         unlockNumber: tier.unlockNumber,
         requiredQuestions: tier.requiredQuestions,
-        durationMinutes: tier.durationMinutes
+        durationMinutes: tier.durationMinutes,
+        breakState: state.breakState
       };
     })
       .then(sendResponse)
@@ -475,6 +737,132 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: err.message || "Gemini request failed." }));
     return true;
+  }
+
+  if (message.type === "NEGOTIATE_BREAK") {
+    const site = String(message.site || "unknown");
+    const reason = String(message.reason || "").trim();
+    const requestedMinutes = Math.min(Math.max(Math.round(Number(message.requestedMinutes) || 15), 5), 60);
+
+    (async () => {
+      const state = await readState();
+      const now = Date.now();
+      const bs = state.breakState;
+
+      if (bs.activeBreakUntil && bs.activeBreakUntil > now) {
+        return { ok: false, error: "A break is already active.", breakState: bs };
+      }
+      if (bs.cooldownUntil && bs.cooldownUntil > now) {
+        return { ok: false, inCooldown: true, error: "You are still in break cooldown.", breakState: bs };
+      }
+      if (bs.rejectLockoutUntil && bs.rejectLockoutUntil > now) {
+        return { ok: false, inRejectLockout: true, error: "Break requests are locked for 5 minutes after a rejection.", breakState: bs };
+      }
+      if (bs.breaksUsedToday >= MAX_BREAKS_PER_DAY) {
+        return { ok: false, limitReached: true, error: "Daily limit of 2 AI-negotiated breaks reached.", breakState: bs };
+      }
+      if (!state.geminiApiKey) {
+        return { ok: false, noKey: true, error: "No Gemini API key configured." };
+      }
+      if (reason.length < 4) {
+        const updatedReject = await enqueueStorageOp(async () => {
+          const latest = await readState();
+          latest.breakState.rejectLockoutUntil = Date.now() + BREAK_REJECT_LOCKOUT_MS;
+          await chrome.storage.local.set({ breakState: latest.breakState });
+          return latest.breakState;
+        });
+        return {
+          ok: true,
+          approved: false,
+          grantedMinutes: 0,
+          verdict: "Four characters isn't a reason. Break tab locked for 5 minutes—go solve a question.",
+          breakState: updatedReject
+        };
+      }
+
+      const brainrotMinutes = Number(((state.stats.brainrotSeconds || 0) / 60).toFixed(1));
+      const aiResult = await callGeminiBreakNegotiator(state.geminiApiKey, {
+        site,
+        reason,
+        requestedMinutes,
+        brainrotMinutes,
+        questionsSolved: Number(state.stats.questionsSolved || 0),
+        breaksUsedToday: bs.breaksUsedToday
+      });
+
+      if (aiResult.approved) {
+        // Hard deterministic clamp: always between 5 and 25 minutes
+        const clampedMinutes = Math.min(
+          Math.max(Math.round(Number(aiResult.grantedMinutes) || MIN_BREAK_MINUTES), MIN_BREAK_MINUTES),
+          MAX_BREAK_MINUTES
+        );
+
+        const updatedBreakState = await enqueueStorageOp(async () => {
+          const latest = await readState();
+          if (latest.breakState.breaksUsedToday >= MAX_BREAKS_PER_DAY) {
+            return null;
+          }
+          const activeUntil = Date.now() + clampedMinutes * 60 * 1000;
+          latest.breakState = {
+            activeBreakUntil: activeUntil,
+            cooldownUntil: null,
+            rejectLockoutUntil: null,
+            breaksUsedToday: latest.breakState.breaksUsedToday + 1,
+            lastBreakDate: getTodayKey()
+          };
+          await chrome.storage.local.set({ breakState: latest.breakState });
+          await chrome.alarms.create(BREAK_ALARM_NAME, { when: activeUntil });
+          return latest.breakState;
+        });
+
+        if (!updatedBreakState) {
+          return {
+            ok: false,
+            limitReached: true,
+            error: "Daily limit of 2 AI-negotiated breaks reached."
+          };
+        }
+
+        return {
+          ok: true,
+          approved: true,
+          grantedMinutes: clampedMinutes,
+          verdict: aiResult.verdict,
+          breakState: updatedBreakState
+        };
+      } else {
+        // Rejected: lock Request Break tab for 5 minutes
+        const updatedReject = await enqueueStorageOp(async () => {
+          const latest = await readState();
+          latest.breakState.rejectLockoutUntil = Date.now() + BREAK_REJECT_LOCKOUT_MS;
+          await chrome.storage.local.set({ breakState: latest.breakState });
+          return latest.breakState;
+        });
+
+        return {
+          ok: true,
+          approved: false,
+          grantedMinutes: 0,
+          verdict: aiResult.verdict,
+          breakState: updatedReject
+        };
+      }
+    })()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err.message || "Break negotiation failed." }));
+    return true;
+  }
+
+  if (message.type === "CLOSE_CURRENT_TAB") {
+    const tabId = _sender?.tab?.id;
+    if (typeof tabId === "number") {
+      chrome.tabs.remove(tabId)
+        .then(() => sendResponse({ ok: true }))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+      return true;
+    }
+    sendResponse({ ok: false, error: "No tab ID available." });
+    return false;
   }
 
   return false;
