@@ -395,7 +395,14 @@ async function callGeminiModel(model, apiKey, systemInstruction, userPrompt) {
     if (!match) {
       throw new Error("Could not parse Gemini verdict.");
     }
-    parsed = JSON.parse(match[0]);
+    try {
+      parsed = JSON.parse(match[0]);
+    } catch (_2) {
+      throw new Error("Could not parse Gemini verdict.");
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Could not parse Gemini verdict.");
   }
 
   const approved = Boolean(parsed.approved);
@@ -464,7 +471,14 @@ async function callGeminiBreakModel(model, apiKey, systemInstruction, userPrompt
     if (!match) {
       throw new Error("Could not parse Gemini break decision.");
     }
-    parsed = JSON.parse(match[0]);
+    try {
+      parsed = JSON.parse(match[0]);
+    } catch (_2) {
+      throw new Error("Could not parse Gemini break decision.");
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Could not parse Gemini break decision.");
   }
 
   const approved = Boolean(parsed.approved);
@@ -581,7 +595,14 @@ async function callGeminiVideoClassifierModel(model, apiKey, systemInstruction, 
     if (!match) {
       throw new Error("Could not parse Gemini video classification.");
     }
-    parsed = JSON.parse(match[0]);
+    try {
+      parsed = JSON.parse(match[0]);
+    } catch (_2) {
+      throw new Error("Could not parse Gemini video classification.");
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Could not parse Gemini video classification.");
   }
 
   const isLecture = Boolean(parsed.isLecture);

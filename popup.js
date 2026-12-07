@@ -136,12 +136,25 @@ async function loadState() {
       }
       : { sourceName: "", updatedAt: 0 };
 
+  const now = Date.now();
   const rawBreak = stored.breakState && typeof stored.breakState === "object" ? stored.breakState : {};
   const isBreakToday = rawBreak.lastBreakDate === today;
+  let activeBreakUntil = Number(rawBreak.activeBreakUntil) || null;
+  let cooldownUntil = Number(rawBreak.cooldownUntil) || null;
+  let rejectLockoutUntil = Number(rawBreak.rejectLockoutUntil) || null;
+  if (activeBreakUntil && activeBreakUntil <= now) {
+    const computedCooldown = activeBreakUntil + 45 * 60 * 1000;
+    if (computedCooldown > now) {
+      cooldownUntil = Math.max(cooldownUntil || 0, computedCooldown);
+    }
+    activeBreakUntil = null;
+  }
+  if (cooldownUntil && cooldownUntil <= now) cooldownUntil = null;
+  if (rejectLockoutUntil && rejectLockoutUntil <= now) rejectLockoutUntil = null;
   const breakState = {
-    activeBreakUntil: Number(rawBreak.activeBreakUntil) || null,
-    cooldownUntil: Number(rawBreak.cooldownUntil) || null,
-    rejectLockoutUntil: Number(rawBreak.rejectLockoutUntil) || null,
+    activeBreakUntil,
+    cooldownUntil,
+    rejectLockoutUntil,
     breaksUsedToday: isBreakToday ? Math.max(0, Number(rawBreak.breaksUsedToday || 0)) : 0,
     lastBreakDate: today
   };

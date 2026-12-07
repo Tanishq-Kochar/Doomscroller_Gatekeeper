@@ -1924,6 +1924,11 @@
       };
       if (isBreakActive()) {
         wasOnBreak = true;
+        if (watchdogNavTimer) {
+          clearTimeout(watchdogNavTimer);
+          watchdogNavTimer = null;
+        }
+        hideWatchdogToast();
         if (isOverlayOpen && !isUnlockingInThisTab) {
           hideOverlay();
         }
@@ -1937,6 +1942,10 @@
     }
 
     if (changes.studyMode || changes.studyTopic || changes.evaluatedVideos) {
+      const cacheCleared = Boolean(
+        changes.evaluatedVideos &&
+        Object.keys(changes.evaluatedVideos.newValue || {}).length === 0
+      );
       if (changes.studyMode) {
         studyMode = Boolean(changes.studyMode.newValue);
       }
@@ -1944,11 +1953,11 @@
         const nextTopic = String(changes.studyTopic.newValue || "").trim();
         studyTopic = nextTopic || "Operating Systems, DSA, System Design";
       }
-      if (changes.evaluatedVideos || changes.studyTopic) {
+      if (cacheCleared || changes.studyTopic) {
         lastEvaluatedWatchKey = null;
         currentVideoApproved = false;
       }
-      if (CURRENT_SITE === "youtube.com") {
+      if (CURRENT_SITE === "youtube.com" && (changes.studyMode || changes.studyTopic || cacheCleared)) {
         if (studyMode && getYouTubeVideoId()) {
           scheduleYouTubeWatchdogCheck(true);
         } else if (!studyMode) {
@@ -2018,6 +2027,10 @@
       if (wasOnBreak) {
         // Break timer expired locally (fallback alongside chrome.alarms BREAK_ENDED)
         wasOnBreak = false;
+        if (!breakState.cooldownUntil && breakState.activeBreakUntil) {
+          breakState.cooldownUntil = breakState.activeBreakUntil + 45 * 60 * 1000;
+        }
+        breakState.activeBreakUntil = null;
         removeBreakPill();
         showOverlay({ reason: "break_ended" });
         return;
