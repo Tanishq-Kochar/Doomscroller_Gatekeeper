@@ -82,7 +82,10 @@ async function loadState() {
     "geminiApiKey",
     "studyDeck",
     "studyDeckMeta",
-    "breakState"
+    "breakState",
+    "studyMode",
+    "studyTopic",
+    "evaluatedVideos"
   ]);
 
   const enabledSites = {};
@@ -143,6 +146,16 @@ async function loadState() {
     lastBreakDate: today
   };
 
+  const studyMode = Boolean(stored.studyMode);
+  const studyTopic =
+    typeof stored.studyTopic === "string" && stored.studyTopic.trim()
+      ? stored.studyTopic.trim()
+      : "Operating Systems, DSA, System Design";
+  const evaluatedVideos =
+    stored.evaluatedVideos && typeof stored.evaluatedVideos === "object" && !Array.isArray(stored.evaluatedVideos)
+      ? stored.evaluatedVideos
+      : {};
+
   cachedState = {
     enabledSites,
     unlockUntil,
@@ -150,7 +163,10 @@ async function loadState() {
     geminiApiKey,
     studyDeck,
     studyDeckMeta,
-    breakState
+    breakState,
+    studyMode,
+    studyTopic,
+    evaluatedVideos
   };
   return cachedState;
 }
@@ -161,6 +177,29 @@ function getTotalDailyUnlocks(dailyUnlocks) {
 }
 
 /* ==================== RENDERING ==================== */
+
+function renderStudyModeControls(studyMode, studyTopic, evaluatedVideos) {
+  const toggleEl = document.getElementById("study-mode-toggle");
+  const topicInput = document.getElementById("study-topic-input");
+  const cacheCountEl = document.getElementById("video-cache-count");
+  const clearBtn = document.getElementById("clear-video-cache-btn");
+
+  if (toggleEl) {
+    toggleEl.checked = Boolean(studyMode);
+  }
+  if (topicInput && document.activeElement !== topicInput) {
+    topicInput.value = studyTopic || "";
+  }
+  const count = evaluatedVideos && typeof evaluatedVideos === "object"
+    ? Object.keys(evaluatedVideos).length
+    : 0;
+  if (cacheCountEl) {
+    cacheCountEl.textContent = `${count} cached video${count === 1 ? "" : "s"}`;
+  }
+  if (clearBtn) {
+    clearBtn.disabled = count === 0;
+  }
+}
 
 function renderStats(stats) {
   document.getElementById("stat-minutes").textContent = formatMinutes(stats.brainrotSeconds);
@@ -1377,6 +1416,7 @@ async function init() {
   const state = await loadState();
   renderStats(state.stats);
   renderBreakStatus(state.breakState);
+  renderStudyModeControls(state.studyMode, state.studyTopic, state.evaluatedVideos);
   renderSites(state.enabledSites, state.unlockUntil);
   renderStudyDeck(state.studyDeck, state.studyDeckMeta);
 
@@ -1386,6 +1426,54 @@ async function init() {
   });
   document.getElementById("tab-btn-deck").addEventListener("click", () => {
     switchTab("deck");
+  });
+
+  // YouTube Study Mode controls (Tab 1)
+  const studyModeToggle = document.getElementById("study-mode-toggle");
+  const studyTopicInput = document.getElementById("study-topic-input");
+  const saveTopicBtn = document.getElementById("save-topic-btn");
+  const clearVideoCacheBtn = document.getElementById("clear-video-cache-btn");
+  const studyModeFeedback = document.getElementById("study-mode-feedback");
+
+  const showStudyModeFeedback = (msg) => {
+    if (!studyModeFeedback) return;
+    studyModeFeedback.hidden = false;
+    studyModeFeedback.textContent = msg;
+    studyModeFeedback.classList.add("success");
+    setTimeout(() => {
+      studyModeFeedback.hidden = true;
+      studyModeFeedback.classList.remove("success");
+    }, 2400);
+  };
+
+  studyModeToggle.addEventListener("change", async () => {
+    await chrome.storage.local.set({ studyMode: studyModeToggle.checked });
+    showStudyModeFeedback(
+      studyModeToggle.checked
+        ? "Study Mode ON — YouTube lectures matching your topic are allowed."
+        : "Study Mode OFF — standard YouTube gatekeeper active."
+    );
+  });
+
+  const saveStudyTopic = async () => {
+    const trimmed = studyTopicInput.value.trim() || "Operating Systems, DSA, System Design";
+    studyTopicInput.value = trimmed;
+    await chrome.storage.local.set({ studyTopic: trimmed });
+    showStudyModeFeedback(`Study topic saved: "${trimmed}"`);
+  };
+
+  saveTopicBtn.addEventListener("click", saveStudyTopic);
+  studyTopicInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      saveStudyTopic();
+    }
+  });
+
+  clearVideoCacheBtn.addEventListener("click", async () => {
+    await chrome.storage.local.set({ evaluatedVideos: {} });
+    renderStudyModeControls(studyModeToggle.checked, studyTopicInput.value.trim(), {});
+    showStudyModeFeedback("Cleared cached YouTube video verdicts.");
   });
 
   // AI Break Negotiator modal controls (Tab 1)
@@ -1502,6 +1590,7 @@ async function init() {
     const updated = await loadState();
     renderStats(updated.stats);
     renderBreakStatus(updated.breakState);
+    renderStudyModeControls(updated.studyMode, updated.studyTopic, updated.evaluatedVideos);
     renderSites(updated.enabledSites, updated.unlockUntil);
     renderApiKeyStatus(updated.geminiApiKey);
     renderStudyDeck(updated.studyDeck, updated.studyDeckMeta);

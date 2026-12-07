@@ -254,6 +254,20 @@
   let breakVerdictBanner = "";
   let overlayReason = "gatekeeper"; // "gatekeeper" | "break_ended"
 
+  // Subsystem B: YouTube Lecture vs. Brainrot Watchdog state
+  const WATCHDOG_RENDER_DELAY_MS = 1500;
+  let studyMode = false;
+  let studyTopic = "Operating Systems, DSA, System Design";
+  let watchdogBannerText = "";
+  let watchdogToastEl = null;
+  let watchdogToastTimer = null;
+  let watchdogNavTimer = null;
+  let watchdogScanToken = 0;
+  let lastObservedVideoId = null;
+  let lastEvaluatedWatchKey = null;
+  let currentVideoApproved = false;
+  let ytUrlObserver = null;
+
   // Overlay state
   let isOverlayOpen = false;
   let isUnlockingInThisTab = false;
@@ -305,6 +319,260 @@
         breaksUsedToday: Number(res.breakState.breaksUsedToday || 0),
         lastBreakDate: String(res.breakState.lastBreakDate || "")
       };
+    }
+    if (typeof res.studyMode === "boolean") {
+      studyMode = res.studyMode;
+    }
+    if (typeof res.studyTopic === "string" && res.studyTopic.trim()) {
+      studyTopic = res.studyTopic.trim();
+    }
+  }
+
+  /* ==================== SUBSYSTEM B: YOUTUBE WATCHDOG ==================== */
+
+  function getYouTubeVideoId() {
+    if (CURRENT_SITE !== "youtube.com") return null;
+    if (window.location.pathname !== "/watch") return null;
+    try {
+      const v = new URLSearchParams(window.location.search).get("v");
+      return v && v.trim() ? v.trim() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function extractYouTubeMetadata(videoId) {
+    const titleSelectors = [
+      "h1.ytd-watch-metadata yt-formatted-string",
+      "ytd-watch-metadata h1 yt-formatted-string",
+      "ytd-watch-metadata h1",
+      "#title h1 yt-formatted-string"
+    ];
+    let videoTitle = "";
+    for (const sel of titleSelectors) {
+      const el = document.querySelector(sel);
+      if (el && el.textContent && el.textContent.trim()) {
+        videoTitle = el.textContent.trim();
+        break;
+      }
+    }
+    if (!videoTitle) {
+      videoTitle = String(document.title || "").replace(/\s*-\s*YouTube$/i, "").trim();
+    }
+
+    const channelSelectors = [
+      "ytd-watch-metadata ytd-channel-name #text a",
+      "ytd-video-owner-renderer ytd-channel-name #text a",
+      "#owner #channel-name a",
+      "#upload-info #channel-name a",
+      "ytd-channel-name #text"
+    ];
+    let channelName = "";
+    for (const sel of channelSelectors) {
+      const el = document.querySelector(sel);
+      if (el && el.textContent && el.textContent.trim()) {
+        channelName = el.textContent.trim();
+        break;
+      }
+    }
+    if (!channelName) channelName = "Unknown Channel";
+
+    const descSelectors = [
+      "#description-inline-expander yt-attributed-string",
+      "ytd-text-inline-expander #snippet-text",
+      "#description-inline-expander",
+      "#description .content"
+    ];
+    let descriptionSnippet = "";
+    for (const sel of descSelectors) {
+      const el = document.querySelector(sel);
+      if (el && el.textContent && el.textContent.trim()) {
+        descriptionSnippet = el.textContent.replace(/\s+/g, " ").trim().slice(0, 250);
+        break;
+      }
+    }
+    if (!descriptionSnippet) {
+      const metaDesc = document.querySelector('meta[name="description"]');
+      if (metaDesc && metaDesc.getAttribute("content")) {
+        descriptionSnippet = metaDesc.getAttribute("content").replace(/\s+/g, " ").trim().slice(0, 250);
+      }
+    }
+
+    return { videoId, videoTitle, channelName, descriptionSnippet };
+  }
+
+  function hideWatchdogToast() {
+    if (watchdogToastTimer) {
+      clearTimeout(watchdogToastTimer);
+      watchdogToastTimer = null;
+    }
+    if (watchdogToastEl && watchdogToastEl.parentNode) {
+      watchdogToastEl.parentNode.removeChild(watchdogToastEl);
+    }
+    watchdogToastEl = null;
+  }
+
+  function showWatchdogToast(message, variant = "scanning", autoHideMs = 0) {
+    hideWatchdogToast();
+    const el = document.createElement("div");
+    el.id = "brainrot-tax-watchdog-toast";
+    el.setAttribute("role", "status");
+    if (variant === "verified" || variant === "error") {
+      el.classList.add(variant);
+    }
+    const spinnerHtml = variant === "scanning" ? `<span class="bt-toast-spinner" aria-hidden="true"></span>` : "";
+    el.innerHTML = `${spinnerHtml}<span>${escapeHtml(message)}</span>`;
+    document.documentElement.appendChild(el);
+    watchdogToastEl = el;
+
+    if (autoHideMs > 0) {
+      watchdogToastTimer = setTimeout(() => {
+        hideWatchdogToast();
+      }, autoHideMs);
+    }
+  }
+
+  function playMainYouTubeVideo() {
+    const video = document.querySelector("video.html5-main-video") || document.querySelector("video");
+    if (video && video.paused) {
+      video.play().catch(() => {});
+    }
+  }
+
+  async function runYouTubeWatchdog(videoId, scanToken) {
+    const now = Date.now();
+    // Respect active break, cooldown hard-lock, or active earned pass
+    if (!siteEnabled || !studyMode) return;
+    if (isBreakActive(now) || isBreakCooldown(now)) return;
+    if (unlockUntil > now) return;
+    if (getYouTubeVideoId() !== videoId) return;
+
+    const watchKey = `${videoId}_${studyTopic.toLowerCase().trim()}`;
+    if (watchKey === lastEvaluatedWatchKey && currentVideoApproved) {
+      return;
+    }
+
+    // Immediately pause <video> and show non-intrusive scanning toast
+    pauseAllMedia();
+    showWatchdogToast("Scanning video relevance...", "scanning");
+
+    const meta = extractYouTubeMetadata(videoId);
+    const res = await safeSendMessage({
+      type: "CLASSIFY_YOUTUBE_VIDEO",
+      videoId: meta.videoId,
+      videoTitle: meta.videoTitle,
+      channelName: meta.channelName,
+      descriptionSnippet: meta.descriptionSnippet
+    });
+
+    // Abort if user navigated away or a newer scan started while awaiting Gemini
+    if (scanToken !== watchdogScanToken || getYouTubeVideoId() !== videoId) {
+      return;
+    }
+
+    if (!res || !res.ok) {
+      currentVideoApproved = false;
+      showWatchdogToast(
+        res?.noKey
+          ? "Study Mode: Add Gemini API key in popup to scan lectures."
+          : `Study Mode error: ${res?.error || "scan failed"}`,
+        "error",
+        4000
+      );
+      return;
+    }
+
+    lastEvaluatedWatchKey = watchKey;
+
+    if (res.isLecture || res.verdict === "approved") {
+      currentVideoApproved = true;
+      graceElapsedSeconds = 0;
+      if (isOverlayOpen && overlayReason === "gatekeeper") {
+        hideOverlay();
+      }
+      if (res.cached) {
+        hideWatchdogToast();
+      } else {
+        showWatchdogToast(`✅ Lecture Verified: ${res.reason}`, "verified", 4200);
+      }
+      playMainYouTubeVideo();
+    } else {
+      currentVideoApproved = false;
+      hideWatchdogToast();
+      pauseAllMedia();
+      const topicLabel = res.studyTopic || studyTopic;
+      const bannerMsg = `🚨 Brainrot Detected: '${meta.videoTitle}' doesn't look like ${topicLabel}. ${res.reason}`;
+      if (isOverlayOpen) {
+        watchdogBannerText = bannerMsg;
+        renderOverlay();
+      } else {
+        showOverlay({ reason: "gatekeeper", watchdogBanner: bannerMsg });
+      }
+    }
+  }
+
+  function scheduleYouTubeWatchdogCheck(force = false) {
+    if (CURRENT_SITE !== "youtube.com") return;
+
+    const videoId = getYouTubeVideoId();
+    if (!videoId) {
+      lastObservedVideoId = null;
+      currentVideoApproved = false;
+      if (watchdogNavTimer) {
+        clearTimeout(watchdogNavTimer);
+        watchdogNavTimer = null;
+      }
+      hideWatchdogToast();
+      return;
+    }
+
+    const now = Date.now();
+    if (!siteEnabled || !studyMode || isBreakActive(now) || isBreakCooldown(now) || unlockUntil > now) {
+      return;
+    }
+
+    const watchKey = `${videoId}_${studyTopic.toLowerCase().trim()}`;
+    if (!force && videoId === lastObservedVideoId && watchKey === lastEvaluatedWatchKey) {
+      return;
+    }
+
+    lastObservedVideoId = videoId;
+    currentVideoApproved = false;
+    if (watchdogNavTimer) {
+      clearTimeout(watchdogNavTimer);
+    }
+
+    const token = ++watchdogScanToken;
+    // Wait ~1.5s after navigation so YouTube's DOM renders new video metadata
+    watchdogNavTimer = setTimeout(() => {
+      watchdogNavTimer = null;
+      runYouTubeWatchdog(videoId, token);
+    }, WATCHDOG_RENDER_DELAY_MS);
+  }
+
+  function initYouTubeWatchdogListeners() {
+    if (CURRENT_SITE !== "youtube.com") return;
+
+    // 1. Native YouTube SPA navigation event
+    window.addEventListener("yt-navigate-finish", () => {
+      scheduleYouTubeWatchdogCheck(false);
+    });
+
+    // 2. Browser history back/forward
+    window.addEventListener("popstate", () => {
+      scheduleYouTubeWatchdogCheck(false);
+    });
+
+    // 3. Lightweight MutationObserver on <title> to catch pushState ?v= changes without polling
+    const observeTarget = document.querySelector("title") || document.head || document.documentElement;
+    if (observeTarget && !ytUrlObserver) {
+      ytUrlObserver = new MutationObserver(() => {
+        const vid = getYouTubeVideoId();
+        if (vid !== lastObservedVideoId) {
+          scheduleYouTubeWatchdogCheck(false);
+        }
+      });
+      ytUrlObserver.observe(observeTarget, { childList: true, subtree: true, characterData: true });
     }
   }
 
@@ -683,6 +951,10 @@
          </div>`
       : "";
 
+    const watchdogBannerHtml = watchdogBannerText
+      ? `<div class="bt-watchdog-banner">${escapeHtml(watchdogBannerText)}</div>`
+      : "";
+
     let bodyHtml = "";
 
     if (activeMode === "quiz") {
@@ -916,6 +1188,7 @@
         </div>
 
         ${tamperBannerHtml}
+        ${watchdogBannerHtml}
         ${streakBarHtml}
 
         <div class="bt-tabs">
@@ -1483,6 +1756,7 @@
     isUnlockingInThisTab = false;
     excuseRejectedThisCycle = false;
     roastBannerText = "";
+    watchdogBannerText = typeof options.watchdogBanner === "string" ? options.watchdogBanner : "";
     tamperPenaltyQuestions = 0;
     tamperBannerText = "";
     currentStreak = 0;
@@ -1580,9 +1854,12 @@
     wasUnlocked = unlockUntil > Date.now();
     wasOnBreak = isBreakActive();
     updateBreakPill();
+    initYouTubeWatchdogListeners();
     // Enforce hard "Break's Over" lock across refreshes & new tabs during cooldown
     if (siteEnabled && isBreakCooldown()) {
       showOverlay({ reason: "break_ended" });
+    } else if (CURRENT_SITE === "youtube.com" && studyMode && getYouTubeVideoId()) {
+      scheduleYouTubeWatchdogCheck(true);
     }
   }
 
@@ -1655,6 +1932,28 @@
         removeBreakPill();
         if (isOverlayOpen && !isUnlockingInThisTab) {
           updateOverlayBreakTimers();
+        }
+      }
+    }
+
+    if (changes.studyMode || changes.studyTopic || changes.evaluatedVideos) {
+      if (changes.studyMode) {
+        studyMode = Boolean(changes.studyMode.newValue);
+      }
+      if (changes.studyTopic) {
+        const nextTopic = String(changes.studyTopic.newValue || "").trim();
+        studyTopic = nextTopic || "Operating Systems, DSA, System Design";
+      }
+      if (changes.evaluatedVideos || changes.studyTopic) {
+        lastEvaluatedWatchKey = null;
+        currentVideoApproved = false;
+      }
+      if (CURRENT_SITE === "youtube.com") {
+        if (studyMode && getYouTubeVideoId()) {
+          scheduleYouTubeWatchdogCheck(true);
+        } else if (!studyMode) {
+          currentVideoApproved = false;
+          hideWatchdogToast();
         }
       }
     }
@@ -1747,6 +2046,11 @@
         // Unlock pass just expired -> lock immediately
         wasUnlocked = false;
         showOverlay();
+        return;
+      }
+
+      // If Study Mode verified the current YouTube lecture, let it play uninterrupted
+      if (CURRENT_SITE === "youtube.com" && studyMode && currentVideoApproved && getYouTubeVideoId()) {
         return;
       }
 

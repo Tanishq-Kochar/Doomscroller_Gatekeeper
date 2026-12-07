@@ -768,3 +768,65 @@
   font-size: 11.5px !important;
   color: #64748b !important;
 }
+
+
+/* ==================== YOUTUBE WATCHDOG TOAST & BANNER ==================== */
+
+#brainrot-tax-watchdog-toast {
+  all: initial;
+  position: fixed !important;
+  top: 72px !important;
+  right: 20px !important;
+  z-index: 2147483646 !important;
+  max-width: 380px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  padding: 10px 15px !important;
+  border-radius: 13px !important;
+  background: rgba(15, 20, 36, 0.92) !important;
+  border: 1px solid rgba(129, 140, 248, 0.45) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48) !important;
+  backdrop-filter: blur(16px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(160%) !important;
+  color: #f8fafc !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  line-height: 1.4 !important;
+  pointer-events: none !important;
+  animation: btPopIn 0.22s ease-out !important;
+}
+
+#brainrot-tax-watchdog-toast.verified {
+  border-color: rgba(52, 211, 153, 0.55) !important;
+  background: rgba(6, 36, 28, 0.92) !important;
+  color: #d1fae5 !important;
+}
+
+#brainrot-tax-watchdog-toast.error {
+  border-color: rgba(251, 191, 36, 0.5) !important;
+  color: #fef3c7 !important;
+}
+
+#brainrot-tax-watchdog-toast .bt-toast-spinner {
+  width: 14px !important;
+  height: 14px !important;
+  border: 2px solid rgba(165, 180, 252, 0.35) !important;
+  border-top-color: #818cf8 !important;
+  border-radius: 50% !important;
+  flex-shrink: 0 !important;
+  animation: btSpin 0.7s linear infinite !important;
+}
+
+#brainrot-tax-overlay .bt-watchdog-banner {
+  margin: 0 0 14px 0 !important;
+  padding: 12px 14px !important;
+  border-radius: 12px !important;
+  background: rgba(239, 68, 68, 0.18) !important;
+  border: 1px solid rgba(248, 113, 113, 0.55) !important;
+  color: #fee2e2 !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  line-height: 1.5 !important;
+}

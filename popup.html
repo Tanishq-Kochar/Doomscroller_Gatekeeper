@@ -94,6 +94,44 @@
         </button>
       </div>
 
+      <section class="panel" aria-label="YouTube Study Mode settings">
+        <div class="study-mode-header">
+          <div class="study-mode-copy">
+            <h2 class="panel-title">Study Mode (Allow Lectures on YouTube)</h2>
+            <span class="panel-hint">AI scans watch pages against your topic</span>
+          </div>
+          <label class="switch">
+            <input
+              type="checkbox"
+              id="study-mode-toggle"
+              aria-label="Toggle Study Mode to allow educational lectures on YouTube"
+            />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="study-topic-group">
+          <label class="notes-label" for="study-topic-input">Current Study Topic</label>
+          <div class="key-row">
+            <input
+              type="text"
+              id="study-topic-input"
+              class="topic-input"
+              placeholder="Operating Systems, DSA, System Design"
+              maxlength="140"
+              autocomplete="off"
+            />
+            <button type="button" id="save-topic-btn" class="save-btn">Save</button>
+          </div>
+        </div>
+
+        <div class="video-cache-row">
+          <span class="panel-hint" id="video-cache-count">0 cached videos</span>
+          <button type="button" id="clear-video-cache-btn" class="ghost-btn">Clear Video Cache</button>
+        </div>
+        <p class="key-note" id="study-mode-feedback" hidden></p>
+      </section>
+
       <section class="panel" aria-label="Tracked sites">
         <div class="panel-header">
           <h2 class="panel-title">Gatekept Sites</h2>

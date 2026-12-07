@@ -18,6 +18,8 @@ const MAX_BREAK_MINUTES = 25;
 const BREAK_COOLDOWN_MS = 45 * 60 * 1000; // 45 minutes
 const BREAK_REJECT_LOCKOUT_MS = 5 * 60 * 1000; // 5 minutes
 const BREAK_ALARM_NAME = "brainrot_active_break_end";
+const MAX_EVALUATED_VIDEOS = 200;
+const DEFAULT_STUDY_TOPIC = "Operating Systems, DSA, System Design";
 
 const DISTRACTING_URL_PATTERNS = [
   "*://*.youtube.com/*",
@@ -85,7 +87,10 @@ function getDefaultState() {
       rejectLockoutUntil: null,
       breaksUsedToday: 0,
       lastBreakDate: getTodayKey()
-    }
+    },
+    studyMode: false,
+    studyTopic: DEFAULT_STUDY_TOPIC,
+    evaluatedVideos: {}
   };
 }
 
@@ -157,7 +162,10 @@ async function readState() {
     "geminiApiKey",
     "studyDeck",
     "studyDeckMeta",
-    "breakState"
+    "breakState",
+    "studyMode",
+    "studyTopic",
+    "evaluatedVideos"
   ]);
 
   const enabledSites = { ...defaults.enabledSites, ...(stored.enabledSites || {}) };
@@ -220,6 +228,16 @@ async function readState() {
     Date.now()
   );
 
+  const studyMode = Boolean(stored.studyMode);
+  const studyTopic =
+    typeof stored.studyTopic === "string" && stored.studyTopic.trim()
+      ? stored.studyTopic.trim()
+      : DEFAULT_STUDY_TOPIC;
+  const evaluatedVideos =
+    stored.evaluatedVideos && typeof stored.evaluatedVideos === "object" && !Array.isArray(stored.evaluatedVideos)
+      ? stored.evaluatedVideos
+      : {};
+
   return {
     enabledSites,
     stats,
@@ -229,6 +247,9 @@ async function readState() {
     studyDeck,
     studyDeckMeta,
     breakState,
+    studyMode,
+    studyTopic,
+    evaluatedVideos,
     _statsReset: statsReset,
     _breakStateChanged: breakStateChanged
   };
@@ -286,7 +307,10 @@ chrome.runtime.onInstalled.addListener(() => {
       geminiApiKey: state.geminiApiKey,
       studyDeck: state.studyDeck,
       studyDeckMeta: state.studyDeckMeta,
-      breakState: state.breakState
+      breakState: state.breakState,
+      studyMode: state.studyMode,
+      studyTopic: state.studyTopic,
+      evaluatedVideos: state.evaluatedVideos
     });
   }).then(reconcileBreakAlarm);
 });
@@ -501,6 +525,132 @@ async function callGeminiBreakNegotiator(apiKey, payload) {
   throw lastError || new Error("Gemini break negotiation failed.");
 }
 
+async function callGeminiVideoClassifierModel(model, apiKey, systemInstruction, userPrompt) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      system_instruction: {
+        parts: [{ text: systemInstruction }]
+      },
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: userPrompt }]
+        }
+      ],
+      generationConfig: {
+        temperature: 0.2,
+        maxOutputTokens: 300,
+        responseMimeType: "application/json"
+      }
+    })
+  });
+
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`;
+    try {
+      const errData = await response.json();
+      if (errData?.error?.message) {
+        detail = errData.error.message;
+      }
+    } catch (_) {}
+    const err = new Error(detail);
+    err.status = response.status;
+    throw err;
+  }
+
+  const data = await response.json();
+  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  if (!rawText.trim()) {
+    throw new Error("Empty response from Gemini API.");
+  }
+
+  const cleaned = rawText
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (_) {
+    const match = cleaned.match(/\{[\s\S]*\}/);
+    if (!match) {
+      throw new Error("Could not parse Gemini video classification.");
+    }
+    parsed = JSON.parse(match[0]);
+  }
+
+  const isLecture = Boolean(parsed.isLecture);
+  const rawConf = Number(parsed.confidence);
+  const confidence = Number.isFinite(rawConf) ? Math.min(Math.max(rawConf, 0), 1) : 0.75;
+  const reason =
+    typeof parsed.reason === "string" && parsed.reason.trim()
+      ? parsed.reason.trim().slice(0, 180)
+      : isLecture
+        ? "Educational content matching your study topic."
+        : "Looks like entertainment rather than study material.";
+
+  return { isLecture, confidence, reason };
+}
+
+async function classifyYouTubeVideoWithGemini(apiKey, payload) {
+  const systemInstruction = [
+    "You are 'Brainrot Tax Watchdog', a strict academic focus classifier for YouTube videos.",
+    "Approve (isLecture: true) ONLY if the video is genuinely educational, a lecture, tutorial, coding walkthrough, technical deep-dive, or directly relevant to the user's Current Study Topic.",
+    "Reject (isLecture: false) gaming, vlogs, memes, movie clips, music, podcasts/drama, reaction videos, sports highlights, or clickbait entertainment.",
+    "Respond ONLY with valid JSON matching this exact schema: {\"isLecture\": boolean, \"confidence\": number, \"reason\": string}.",
+    "confidence must be a number between 0 and 1. Keep reason to 1 concise sentence (under 140 characters)."
+  ].join(" ");
+
+  const userPrompt = [
+    `Current Study Topic: ${payload.studyTopic}`,
+    `Video Title: ${payload.videoTitle}`,
+    `Channel Name: ${payload.channelName}`,
+    `Description Snippet: ${payload.descriptionSnippet || "(no description)"}`
+  ].join("\n");
+
+  let lastError = null;
+  for (let i = 0; i < GEMINI_MODELS.length; i += 1) {
+    const model = GEMINI_MODELS[i];
+    try {
+      return await callGeminiVideoClassifierModel(model, apiKey, systemInstruction, userPrompt);
+    } catch (err) {
+      lastError = err;
+      const status = err && typeof err.status === "number" ? err.status : 0;
+      const detail = err && err.message ? err.message : "";
+      const isApiKeyError = /api[\s_-]*key/i.test(detail);
+      const canFallback =
+        (status === 404 || status === 400) &&
+        !isApiKeyError &&
+        i < GEMINI_MODELS.length - 1;
+      if (canFallback) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError || new Error("Gemini video classification failed.");
+}
+
+function capEvaluatedVideosFifo(cacheObj) {
+  const keys = Object.keys(cacheObj);
+  if (keys.length <= MAX_EVALUATED_VIDEOS) {
+    return cacheObj;
+  }
+  // Evict oldest entries first (FIFO)
+  const excess = keys.length - MAX_EVALUATED_VIDEOS;
+  const trimmed = {};
+  for (let i = excess; i < keys.length; i += 1) {
+    trimmed[keys[i]] = cacheObj[keys[i]];
+  }
+  return trimmed;
+}
+
 async function callGeminiExcuseJudge(apiKey, site, excuse, durationMinutes) {
   const passMinutes = Number(durationMinutes) || 10;
   const systemInstruction = [
@@ -566,7 +716,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         unlockNumber: tier.unlockNumber,
         requiredQuestions: tier.requiredQuestions,
         durationMinutes: tier.durationMinutes,
-        breakState: state.breakState
+        breakState: state.breakState,
+        studyMode: state.studyMode,
+        studyTopic: state.studyTopic
       };
     })
       .then(sendResponse)
@@ -850,6 +1002,87 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     })()
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: err.message || "Break negotiation failed." }));
+    return true;
+  }
+
+  if (message.type === "CLASSIFY_YOUTUBE_VIDEO") {
+    const videoId = String(message.videoId || "").trim();
+    const videoTitle = String(message.videoTitle || "").trim().slice(0, 200);
+    const channelName = String(message.channelName || "Unknown Channel").trim().slice(0, 120);
+    const descriptionSnippet = String(message.descriptionSnippet || "").trim().slice(0, 250);
+
+    (async () => {
+      if (!videoId || !videoTitle) {
+        return { ok: false, error: "Missing YouTube video metadata." };
+      }
+
+      const state = await readState();
+      const topic = state.studyTopic || DEFAULT_STUDY_TOPIC;
+      const cacheKey = `${videoId}_${topic.toLowerCase().trim()}`;
+
+      // 1. Check local cache first
+      const cached = state.evaluatedVideos[cacheKey];
+      if (cached && (cached.verdict === "approved" || cached.verdict === "blocked")) {
+        return {
+          ok: true,
+          cached: true,
+          verdict: cached.verdict,
+          isLecture: cached.verdict === "approved",
+          confidence: Number(cached.confidence || 1),
+          reason: String(cached.reason || ""),
+          studyTopic: topic
+        };
+      }
+
+      // 2. Require Gemini API key for uncached videos
+      if (!state.geminiApiKey) {
+        return {
+          ok: false,
+          noKey: true,
+          error: "No Gemini API key configured.",
+          studyTopic: topic
+        };
+      }
+
+      // 3. Classify via Gemini
+      const result = await classifyYouTubeVideoWithGemini(state.geminiApiKey, {
+        studyTopic: topic,
+        videoTitle,
+        channelName,
+        descriptionSnippet
+      });
+
+      const verdict = result.isLecture ? "approved" : "blocked";
+
+      // 4. Persist to evaluatedVideos with FIFO 200-entry cap
+      await enqueueStorageOp(async () => {
+        const latest = await readState();
+        const nextCache = { ...latest.evaluatedVideos };
+        delete nextCache[cacheKey];
+        nextCache[cacheKey] = {
+          verdict,
+          isLecture: result.isLecture,
+          confidence: result.confidence,
+          reason: result.reason,
+          title: videoTitle,
+          evaluatedAt: Date.now()
+        };
+        const capped = capEvaluatedVideosFifo(nextCache);
+        await chrome.storage.local.set({ evaluatedVideos: capped });
+      });
+
+      return {
+        ok: true,
+        cached: false,
+        verdict,
+        isLecture: result.isLecture,
+        confidence: result.confidence,
+        reason: result.reason,
+        studyTopic: topic
+      };
+    })()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err.message || "Video classification failed." }));
     return true;
   }
 
