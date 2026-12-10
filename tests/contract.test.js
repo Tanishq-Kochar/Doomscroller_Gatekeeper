@@ -15,8 +15,11 @@ describe("Static Contract, Manifest & Gemini Error Handling", () => {
     assert.equal(manifest.manifest_version, 3);
     assert.equal(manifest.name, "Brainrot Tax");
 
-    for (const perm of ["storage", "unlimitedStorage", "alarms", "activeTab", "scripting"]) {
+    for (const perm of ["storage", "unlimitedStorage", "alarms"]) {
       assert.ok(manifest.permissions.includes(perm), `Missing permission: ${perm}`);
+    }
+    for (const unused of ["activeTab", "scripting"]) {
+      assert.ok(!manifest.permissions.includes(unused), `Unused permission should be removed: ${unused}`);
     }
 
     for (const host of [
