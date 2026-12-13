@@ -74,19 +74,24 @@ function formatUpdatedAt(timestamp) {
 }
 
 async function loadState() {
-  const stored = await chrome.storage.local.get([
-    "enabledSites",
-    "unlockUntil",
-    "stats",
-    "inspectAttempts",
-    "geminiApiKey",
-    "studyDeck",
-    "studyDeckMeta",
-    "breakState",
-    "studyMode",
-    "studyTopic",
-    "evaluatedVideos"
-  ]);
+  let stored = {};
+  try {
+    stored = (await chrome.storage.local.get([
+      "enabledSites",
+      "unlockUntil",
+      "stats",
+      "inspectAttempts",
+      "geminiApiKey",
+      "studyDeck",
+      "studyDeckMeta",
+      "breakState",
+      "studyMode",
+      "studyTopic",
+      "evaluatedVideos"
+    ])) || {};
+  } catch (_) {
+    stored = {};
+  }
 
   const enabledSites = {};
   const unlockUntil = {};
@@ -1600,15 +1605,19 @@ async function init() {
   // Live refresh via chrome.storage.onChanged
   chrome.storage.onChanged.addListener(async (_changes, area) => {
     if (area !== "local") return;
-    const updated = await loadState();
-    renderStats(updated.stats);
-    renderBreakStatus(updated.breakState);
-    renderStudyModeControls(updated.studyMode, updated.studyTopic, updated.evaluatedVideos);
-    renderSites(updated.enabledSites, updated.unlockUntil);
-    renderApiKeyStatus(updated.geminiApiKey);
-    renderStudyDeck(updated.studyDeck, updated.studyDeckMeta);
-    if (document.activeElement !== keyInput) {
-      keyInput.value = updated.geminiApiKey;
+    try {
+      const updated = await loadState();
+      renderStats(updated.stats);
+      renderBreakStatus(updated.breakState);
+      renderStudyModeControls(updated.studyMode, updated.studyTopic, updated.evaluatedVideos);
+      renderSites(updated.enabledSites, updated.unlockUntil);
+      renderApiKeyStatus(updated.geminiApiKey);
+      renderStudyDeck(updated.studyDeck, updated.studyDeckMeta);
+      if (keyInput && document.activeElement !== keyInput) {
+        keyInput.value = updated.geminiApiKey;
+      }
+    } catch (_) {
+      // Ignore transient storage refresh errors while popup is closing
     }
   });
 
@@ -1619,4 +1628,6 @@ async function init() {
   });
 }
 
-document.addEventListener("DOMContentLoaded", init);
+document.addEventListener("DOMContentLoaded", () => {
+  init().catch(() => {});
+});

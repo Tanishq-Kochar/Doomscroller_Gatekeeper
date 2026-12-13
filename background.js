@@ -154,19 +154,24 @@ function normalizeBreakState(rawBreakState, today, now) {
 
 async function readState() {
   const defaults = getDefaultState();
-  const stored = await chrome.storage.local.get([
-    "enabledSites",
-    "stats",
-    "inspectAttempts",
-    "unlockUntil",
-    "geminiApiKey",
-    "studyDeck",
-    "studyDeckMeta",
-    "breakState",
-    "studyMode",
-    "studyTopic",
-    "evaluatedVideos"
-  ]);
+  let stored = {};
+  try {
+    stored = (await chrome.storage.local.get([
+      "enabledSites",
+      "stats",
+      "inspectAttempts",
+      "unlockUntil",
+      "geminiApiKey",
+      "studyDeck",
+      "studyDeckMeta",
+      "breakState",
+      "studyMode",
+      "studyTopic",
+      "evaluatedVideos"
+    ])) || {};
+  } catch (_) {
+    stored = {};
+  }
 
   const enabledSites = { ...defaults.enabledSites, ...(stored.enabledSites || {}) };
   const unlockUntil = { ...defaults.unlockUntil, ...(stored.unlockUntil || {}) };
@@ -286,12 +291,16 @@ async function reconcileBreakAlarm() {
         breakState: state.breakState
       });
     }
-    if (state.breakState.activeBreakUntil && state.breakState.activeBreakUntil > Date.now()) {
-      await chrome.alarms.create(BREAK_ALARM_NAME, {
-        when: state.breakState.activeBreakUntil
-      });
-    } else {
-      await chrome.alarms.clear(BREAK_ALARM_NAME);
+    try {
+      if (state.breakState.activeBreakUntil && state.breakState.activeBreakUntil > Date.now()) {
+        await chrome.alarms.create(BREAK_ALARM_NAME, {
+          when: state.breakState.activeBreakUntil
+        });
+      } else {
+        await chrome.alarms.clear(BREAK_ALARM_NAME);
+      }
+    } catch (_) {
+      // Ignore transient chrome.alarms errors during SW lifecycle transitions
     }
   });
 }
@@ -312,11 +321,13 @@ chrome.runtime.onInstalled.addListener(() => {
       studyTopic: state.studyTopic,
       evaluatedVideos: state.evaluatedVideos
     });
-  }).then(reconcileBreakAlarm);
+  })
+    .then(reconcileBreakAlarm)
+    .catch(() => {});
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  reconcileBreakAlarm();
+  reconcileBreakAlarm().catch(() => {});
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {

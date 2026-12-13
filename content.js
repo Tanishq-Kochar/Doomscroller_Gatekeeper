@@ -414,6 +414,7 @@
 
   function showWatchdogToast(message, variant = "scanning", autoHideMs = 0) {
     hideWatchdogToast();
+    if (!document.documentElement) return;
     const el = document.createElement("div");
     el.id = "brainrot-tax-watchdog-toast";
     el.setAttribute("role", "status");
@@ -604,7 +605,7 @@
 
   function updateBreakPill() {
     const now = Date.now();
-    if (!siteEnabled || isOverlayOpen || !isBreakActive(now)) {
+    if (!siteEnabled || isOverlayOpen || !isBreakActive(now) || !document.documentElement) {
       removeBreakPill();
       return;
     }
@@ -1750,7 +1751,7 @@
   }
 
   function showOverlay(options = {}) {
-    if (isOverlayOpen || !siteEnabled) return;
+    if (isOverlayOpen || !siteEnabled || !document.documentElement) return;
     isOverlayOpen = true;
     overlayReason = options.reason === "break_ended" ? "break_ended" : "gatekeeper";
     isUnlockingInThisTab = false;
@@ -1833,13 +1834,23 @@
   }
 
   async function syncInitialState() {
-    const [res, localData] = await Promise.all([
+    let localData = {};
+    const readLocalDeck = async () => {
+      try {
+        if (!chrome?.storage?.local) return {};
+        return (await chrome.storage.local.get(["studyDeck", "studyDeckMeta"])) || {};
+      } catch (_) {
+        return {};
+      }
+    };
+    const [res, fetchedLocal] = await Promise.all([
       safeSendMessage({
         type: "GET_SITE_STATE",
         site: CURRENT_SITE
       }),
-      chrome.storage.local.get(["studyDeck", "studyDeckMeta"]).catch(() => ({}))
+      readLocalDeck()
     ]);
+    localData = fetchedLocal;
 
     if (localData) {
       customStudyDeck = sanitizeStudyDeck(localData.studyDeck);
@@ -1997,7 +2008,9 @@
   });
 
   // Main 1-second heartbeat for active time tracking, break pill, and 60s gatekeeper timer
-  syncInitialState().then(() => {
+  syncInitialState()
+    .catch(() => {})
+    .then(() => {
     setInterval(() => {
       const now = Date.now();
 
