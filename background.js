@@ -222,9 +222,9 @@ async function readState() {
   const studyDeck = Array.isArray(stored.studyDeck) ? stored.studyDeck : [];
   const studyDeckMeta = stored.studyDeckMeta && typeof stored.studyDeckMeta === "object"
     ? {
-        sourceName: String(stored.studyDeckMeta.sourceName || ""),
-        updatedAt: Number(stored.studyDeckMeta.updatedAt) || 0
-      }
+      sourceName: String(stored.studyDeckMeta.sourceName || ""),
+      updatedAt: Number(stored.studyDeckMeta.updatedAt) || 0
+    }
     : defaults.studyDeckMeta;
 
   const { breakState, changed: breakStateChanged } = normalizeBreakState(
@@ -262,7 +262,7 @@ async function readState() {
 
 function enqueueStorageOp(fn) {
   const next = storageQueue.then(fn, fn);
-  storageQueue = next.catch(() => {});
+  storageQueue = next.catch(() => { });
   return next;
 }
 
@@ -323,11 +323,11 @@ chrome.runtime.onInstalled.addListener(() => {
     });
   })
     .then(reconcileBreakAlarm)
-    .catch(() => {});
+    .catch(() => { });
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  reconcileBreakAlarm().catch(() => {});
+  reconcileBreakAlarm().catch(() => { });
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -342,7 +342,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     return state.breakState;
   })
     .then((updatedBreakState) => broadcastBreakEnded(updatedBreakState))
-    .catch(() => {});
+    .catch(() => { });
 });
 
 async function callGeminiModel(model, apiKey, systemInstruction, userPrompt) {
@@ -457,7 +457,7 @@ async function callGeminiBreakModel(model, apiKey, systemInstruction, userPrompt
       if (errData?.error?.message) {
         detail = errData.error.message;
       }
-    } catch (_) {}
+    } catch (_) { }
     const err = new Error(detail);
     err.status = response.status;
     throw err;
@@ -581,7 +581,7 @@ async function callGeminiVideoClassifierModel(model, apiKey, systemInstruction, 
       if (errData?.error?.message) {
         detail = errData.error.message;
       }
-    } catch (_) {}
+    } catch (_) { }
     const err = new Error(detail);
     err.status = response.status;
     throw err;
