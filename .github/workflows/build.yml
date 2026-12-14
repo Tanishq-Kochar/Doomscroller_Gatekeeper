@@ -1,0 +1,71 @@
+name: Build & Verify Extension
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install dependencies (npm ci)
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          fi
+          if [ -f server/package-lock.json ]; then
+            npm --prefix server ci
+          fi
+
+      - name: TypeScript typecheck (if configured)
+        run: |
+          if [ -f tsconfig.json ]; then
+            npx tsc --noEmit
+          else
+            echo "No tsconfig.json found; skipping TypeScript check."
+          fi
+
+      - name: Build extension (if build script configured)
+        run: |
+          if [ -f package.json ] && node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.build ? 0 : 1)"; then
+            npm run build
+          else
+            echo "Zero-build vanilla JS extension; skipping bundler step."
+          fi
+
+      - name: Verify extension bundle syntax & manifest
+        run: |
+          node --check background.js
+          node --check content.js
+          node --check popup.js
+          if [ -f server/index.js ]; then
+            node --check server/index.js
+          fi
+          node -e "
+            const fs = require('fs');
+            const m = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
+            if (m.manifest_version !== 3) throw new Error('Expected manifest_version 3');
+            const required = ['background.js', 'content.js', 'content.css', 'popup.html', 'popup.css', 'popup.js', ...Object.values(m.icons || {})];
+            for (const f of required) {
+              if (!fs.existsSync(f)) throw new Error('Missing bundle file: ' + f);
+            }
+            console.log('Extension bundle verified:', m.name, 'v' + m.version);
+          "
+
+      - name: Run automated test suite
+        run: node --test tests/contract.test.js tests/gatekeeper.test.js tests/break-negotiator.test.js tests/youtube-watchdog.test.js
