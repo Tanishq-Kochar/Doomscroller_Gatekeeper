@@ -24,17 +24,32 @@ const client = new MongoClient(MONGODB_URI, {
 });
 
 let decksCollection = null;
+let connectPromise = null;
 
+/**
+ * Lazily connects to MongoDB Atlas with a shared in-flight promise guard
+ * to prevent duplicate connection races during cold starts.
+ */
 async function connectDB() {
   if (decksCollection) return decksCollection;
-  await client.connect();
-  const db = client.db(DB_NAME);
-  await db.command({ ping: 1 });
-  decksCollection = db.collection(COLLECTION_NAME);
-  await decksCollection.createIndex({ createdAt: -1 });
-  return decksCollection;
+  if (!connectPromise) {
+    connectPromise = (async () => {
+      await client.connect();
+      const db = client.db(DB_NAME);
+      await db.command({ ping: 1 });
+      const col = db.collection(COLLECTION_NAME);
+      await col.createIndex({ createdAt: -1 });
+      decksCollection = col;
+      return col;
+    })().catch((err) => {
+      connectPromise = null;
+      throw err;
+    });
+  }
+  return connectPromise;
 }
 
+/** Converts a MongoDB study_decks document into the API response shape. */
 function serializeDeck(doc) {
   return {
     id: doc._id.toString(),
@@ -120,7 +135,7 @@ app.get("/api/decks", async (_req, res) => {
 app.post("/api/decks", async (req, res) => {
   try {
     const col = await connectDB();
-    const name = String(req.body?.name || "Custom Notes").trim().slice(0, 140);
+    const name = String(req.body?.name || "").trim().slice(0, 140) || "Custom Notes";
     const fileType = String(req.body?.fileType || "notes").trim().toLowerCase();
     const model = String(req.body?.model || "").trim();
     const questions = validateQuestionsPayload(req.body?.questions);

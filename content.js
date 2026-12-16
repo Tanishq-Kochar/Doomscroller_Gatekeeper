@@ -206,6 +206,7 @@
     }
   ];
 
+  /** Normalizes window.location.hostname to one of the 4 tracked domains. */
   function detectTrackedSite(hostname) {
     const clean = String(hostname || "").toLowerCase().replace(/^www\./, "");
     for (const site of TRACKED_SITES) {
@@ -433,10 +434,15 @@
     }
   }
 
+  /** Resumes the primary HTML5 YouTube player when a lecture is verified. */
   function playMainYouTubeVideo() {
-    const video = document.querySelector("video.html5-main-video") || document.querySelector("video");
-    if (video && video.paused) {
-      video.play().catch(() => {});
+    try {
+      const video = document.querySelector("video.html5-main-video") || document.querySelector("video");
+      if (video && video.paused) {
+        video.play().catch(() => {});
+      }
+    } catch (_) {
+      // Ignore transient playback errors on detached video nodes
     }
   }
 
@@ -1896,7 +1902,8 @@
 
   // React live to storage changes (popup toggles, sibling-tab unlocks, API key, studyDeck)
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local") return;
+    if (area !== "local" || !changes) return;
+    try {
 
     if (changes.enabledSites) {
       const nextMap = changes.enabledSites.newValue || {};
@@ -1994,6 +2001,9 @@
         currentQuestion = pickNextQuestion();
         renderOverlay();
       }
+    }
+    } catch (_) {
+      // Fail gracefully on unexpected storage change shapes without breaking host page
     }
   });
 

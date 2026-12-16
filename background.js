@@ -46,6 +46,10 @@ function createDefaultDailyUnlocks() {
   return dailyUnlocks;
 }
 
+/**
+ * Computes Progressive Tax Inflation tier for the upcoming unlock on a site.
+ * Tier 1: 1q/10m, Tier 2: 2q/5m, Tier 3+: 3q/3m.
+ */
 function getInflationTier(unlocksSoFar) {
   const count = Math.max(0, Math.floor(Number(unlocksSoFar) || 0));
   if (count === 0) {
@@ -94,6 +98,10 @@ function getDefaultState() {
   };
 }
 
+/**
+ * Normalizes breakState for midnight rollover and expired timers so expired
+ * active breaks cleanly transition into their 45-minute cooldown.
+ */
 function normalizeBreakState(rawBreakState, today, now) {
   const raw = rawBreakState && typeof rawBreakState === "object" ? rawBreakState : {};
   let changed = !rawBreakState || typeof rawBreakState !== "object";
@@ -260,6 +268,9 @@ async function readState() {
   };
 }
 
+/**
+ * Serializes read-modify-write chrome.storage.local operations across tabs.
+ */
 function enqueueStorageOp(fn) {
   const next = storageQueue.then(fn, fn);
   storageQueue = next.catch(() => { });
@@ -285,11 +296,15 @@ async function reconcileBreakAlarm() {
   await enqueueStorageOp(async () => {
     const state = await readState();
     if (state._breakStateChanged || state._statsReset) {
-      await chrome.storage.local.set({
-        stats: state.stats,
-        inspectAttempts: state.stats.inspectAttempts,
-        breakState: state.breakState
-      });
+      try {
+        await chrome.storage.local.set({
+          stats: state.stats,
+          inspectAttempts: state.stats.inspectAttempts,
+          breakState: state.breakState
+        });
+      } catch (_) {
+        // Ignore transient storage write errors during SW startup
+      }
     }
     try {
       if (state.breakState.activeBreakUntil && state.breakState.activeBreakUntil > Date.now()) {
@@ -669,6 +684,9 @@ async function classifyYouTubeVideoWithGemini(apiKey, payload) {
   throw lastError || new Error("Gemini video classification failed.");
 }
 
+/**
+ * Enforces a FIFO cap of MAX_EVALUATED_VIDEOS (200) on the local video cache.
+ */
 function capEvaluatedVideosFifo(cacheObj) {
   const keys = Object.keys(cacheObj);
   if (keys.length <= MAX_EVALUATED_VIDEOS) {

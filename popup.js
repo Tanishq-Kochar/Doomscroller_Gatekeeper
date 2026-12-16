@@ -577,6 +577,9 @@ function isTextFile(file) {
   );
 }
 
+/**
+ * Validates and sanitizes Gemini's MCQ JSON payload into up to 15 clean questions.
+ */
 function validateQuestions(raw) {
   let list = raw;
   if (raw && !Array.isArray(raw) && Array.isArray(raw.questions)) {
@@ -1212,6 +1215,9 @@ function drawVectorBarcode(ctx, centerX, topY, width, height, seedStr) {
   ctx.restore();
 }
 
+/**
+ * Renders the thermal-paper "Receipt of Shame" PNG on an offscreen 2x retina Canvas.
+ */
 function renderShameReceiptCanvas(stats) {
   const logicalW = 420;
   const logicalH = 640;
@@ -1465,19 +1471,27 @@ async function init() {
   };
 
   studyModeToggle.addEventListener("change", async () => {
-    await chrome.storage.local.set({ studyMode: studyModeToggle.checked });
-    showStudyModeFeedback(
-      studyModeToggle.checked
-        ? "Study Mode ON — YouTube lectures matching your topic are allowed."
-        : "Study Mode OFF — standard YouTube gatekeeper active."
-    );
+    try {
+      await chrome.storage.local.set({ studyMode: studyModeToggle.checked });
+      showStudyModeFeedback(
+        studyModeToggle.checked
+          ? "Study Mode ON — YouTube lectures matching your topic are allowed."
+          : "Study Mode OFF — standard YouTube gatekeeper active."
+      );
+    } catch (_) {
+      showStudyModeFeedback("Could not save Study Mode setting.");
+    }
   });
 
   const saveStudyTopic = async () => {
     const trimmed = studyTopicInput.value.trim() || "Operating Systems, DSA, System Design";
     studyTopicInput.value = trimmed;
-    await chrome.storage.local.set({ studyTopic: trimmed });
-    showStudyModeFeedback(`Study topic saved: "${trimmed}"`);
+    try {
+      await chrome.storage.local.set({ studyTopic: trimmed });
+      showStudyModeFeedback(`Study topic saved: "${trimmed}"`);
+    } catch (_) {
+      showStudyModeFeedback("Could not save study topic.");
+    }
   };
 
   saveTopicBtn.addEventListener("click", saveStudyTopic);
@@ -1489,9 +1503,13 @@ async function init() {
   });
 
   clearVideoCacheBtn.addEventListener("click", async () => {
-    await chrome.storage.local.set({ evaluatedVideos: {} });
-    renderStudyModeControls(studyModeToggle.checked, studyTopicInput.value.trim(), {});
-    showStudyModeFeedback("Cleared cached YouTube video verdicts.");
+    try {
+      await chrome.storage.local.set({ evaluatedVideos: {} });
+      renderStudyModeControls(studyModeToggle.checked, studyTopicInput.value.trim(), {});
+      showStudyModeFeedback("Cleared cached YouTube video verdicts.");
+    } catch (_) {
+      showStudyModeFeedback("Could not clear video cache.");
+    }
   });
 
   // AI Break Negotiator modal controls (Tab 1)
