@@ -147,4 +147,45 @@ describe("Core Gatekeeper (Overlay, Media Pause, Study Deck Priority & Inflation
     assert.equal(raw.inspectAttempts, 1);
     assert.equal(raw.stats.inspectAttempts, 1);
   });
+
+  it("supports keyboard shortcuts (1-4) to answer Mode A quiz questions", async () => {
+    const MockDate = createClockDate(Date.parse("2026-12-19T12:00:00Z"));
+    const customQuestion = {
+      question: "KB_SHORTCUT_Q: Which key selects option B?",
+      options: ["Key 1", "Key 2", "Key 3", "Key 4"],
+      correctIndex: 1,
+      roastExplanation: "Pressing 2 picks option B (index 1)."
+    };
+    const chromeMock = createChromeMock({
+      studyDeck: [customQuestion],
+      studyDeckMeta: { sourceName: "shortcuts.md", updatedAt: MockDate.now() }
+    });
+    loadBackground(chromeMock, async () => { throw new Error("unexpected fetch"); }, { DateClass: MockDate });
+
+    const dom = createDomEnvironment(chromeMock, {
+      url: "https://www.youtube.com/",
+      DateClass: MockDate
+    });
+    dom.mountContentScript();
+    await new Promise((r) => setImmediate(r));
+    await dom.advanceTime(60_000);
+
+    const overlay = dom.document.querySelector("#brainrot-tax-overlay");
+    assert.ok(overlay);
+    assert.ok(overlay.innerHTML.includes("Shortcuts: 1–4 answer"));
+
+    // Press "2" to select option index 1 (the correct answer)
+    dom.window.dispatchEvent({
+      type: "keydown",
+      key: "2",
+      target: dom.document.body,
+      preventDefault() {},
+      stopImmediatePropagation() {}
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const raw = chromeMock.getRawStorage();
+    assert.equal(raw.stats.questionsSolved, 1, "Expected pressing '2' to solve the question");
+    assert.ok(raw.unlockUntil["youtube.com"] > MockDate.now(), "Expected site unlock after correct shortcut");
+  });
 });

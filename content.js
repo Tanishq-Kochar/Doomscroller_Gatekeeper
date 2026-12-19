@@ -751,6 +751,39 @@
       e.stopImmediatePropagation();
       return;
     }
+
+    // Mode A keyboard shortcuts: 1-4 select options A-D; Enter advances to Next/Continue
+    if (
+      e.type === "keydown" &&
+      overlayReason === "gatekeeper" &&
+      activeMode === "quiz" &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      overlayEl
+    ) {
+      if (!quizLocked && e.key >= "1" && e.key <= "4") {
+        const idx = Number(e.key) - 1;
+        const optionBtn = overlayEl.querySelectorAll(".bt-option")[idx];
+        if (optionBtn && !optionBtn.disabled) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          optionBtn.click();
+          return;
+        }
+      } else if (quizLocked && e.key === "Enter") {
+        const actionBtn =
+          overlayEl.querySelector("#bt-continue-btn") ||
+          overlayEl.querySelector("#bt-next-question");
+        if (actionBtn) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          actionBtn.click();
+          return;
+        }
+      }
+    }
+
     // Allow keystrokes directed inside our overlay (textarea, buttons)
     if (overlayEl && overlayEl.contains(e.target)) {
       return;
@@ -1229,7 +1262,7 @@
         <div class="bt-body">${bodyHtml}</div>
 
         <div class="bt-footer-note">
-          <span>Overlay cannot be dismissed without passing.</span>
+          <span>${activeMode === "quiz" ? "Shortcuts: 1–4 answer • Enter continue" : "Overlay cannot be dismissed without passing."}</span>
           <span>Pass = ${passDurationMinutes} min unlock</span>
         </div>
       </div>
